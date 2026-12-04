@@ -188,9 +188,9 @@ def obter_historico_pagamentos(fornecedor_id):
 def buscar_estoque_por_caixa(caixa_id):
     """Busca itens de estoque relacionados a um caixa específico"""
     try:
-        response = supabase.table('estoque').select(
-            '*').eq('caixa_id', caixa_id).execute()
-        return response.data
+        return buscar_registros_paginados(
+            supabase.table('estoque').select('*').eq('caixa_id', caixa_id)
+        )
     except Exception as e:
         st.error(f"Erro ao buscar estoque do caixa: {e}")
         return []
@@ -319,17 +319,61 @@ def calcular_totais():
             'total_investido': 0, 'total_devolvido': 0, 'total_a_devolver': 0
         }
 
+
+def aplicar_estornos_nos_caixas(caixas):
+    """Acrescenta valores líquidos por caixa sem alterar os valores originais."""
+    if not caixas:
+        return caixas
+
+    estornos = buscar_registros_paginados(
+        supabase.table('estornos_caixa').select(
+            'caixa_id, valor_estorno, tipo_lancamento'
+        )
+    )
+    por_caixa = {}
+    for estorno in estornos:
+        totais = por_caixa.setdefault(
+            estorno['caixa_id'],
+            {'dinheiro': 0.0, 'maquineta': 0.0, 'retiradas': 0.0}
+        )
+        tipo = estorno['tipo_lancamento']
+        if tipo in totais:
+            totais[tipo] += float(estorno['valor_estorno'] or 0)
+
+    for caixa in caixas:
+        abatimentos = por_caixa.get(
+            caixa['id'], {'dinheiro': 0.0, 'maquineta': 0.0, 'retiradas': 0.0}
+        )
+        caixa['dinheiro_liquido'] = max(
+            0.0, float(caixa.get('dinheiro') or 0) - abatimentos['dinheiro']
+        )
+        caixa['maquineta_liquida'] = max(
+            0.0, float(caixa.get('maquineta') or 0) - abatimentos['maquineta']
+        )
+        caixa['retiradas_liquidas'] = max(
+            0.0, float(caixa.get('retiradas') or 0) - abatimentos['retiradas']
+        )
+        caixa['total_liquido'] = (
+            caixa['dinheiro_liquido']
+            + caixa['maquineta_liquida']
+            - caixa['retiradas_liquidas']
+        )
+    return caixas
+
+
 # --- FUNÇÃO PARA EXPORTAR DADOS ---
 
 
 def exportar_dados(tabela, formato="csv"):
     """Exporta dados para CSV ou Excel"""
     try:
-        response = supabase.table(tabela).select('*').execute()
-        if not response.data:
+        registros = buscar_registros_paginados(
+            supabase.table(tabela).select('*')
+        )
+        if not registros:
             return None
 
-        df = pd.DataFrame(response.data)
+        df = pd.DataFrame(registros)
 
         if formato == "csv":
             return df.to_csv(index=False, encoding='utf-8-sig')
@@ -717,9 +761,10 @@ with abas_principais[0]:
         "👤 Seu nome para buscar itens do estoque", key="nome_estoque_edit")
 
     if nome_resp_estoque:
-        response = supabase.table('estoque').select(
-            '*').eq('responsavel', nome_resp_estoque).order('data', desc=True).execute()
-        itens_estoque = response.data
+        itens_estoque = buscar_registros_paginados(
+            supabase.table('estoque').select('*')
+            .eq('responsavel', nome_resp_estoque).order('data', desc=True)
+        )
 
         if itens_estoque:
             for item in itens_estoque:
@@ -798,9 +843,10 @@ with abas_principais[1]:
             data_selecionada = st.date_input(
                 "Selecione a data:", datetime.now().date(), key="data_conta_bancaria")
 
-            response = supabase.table('caixa').select(
-                '*').eq('data', data_selecionada.isoformat()).execute()
-            caixas_do_dia = response.data
+            caixas_do_dia = buscar_registros_paginados(
+                supabase.table('caixa').select('*')
+                .eq('data', data_selecionada.isoformat())
+            )
 
             if caixas_do_dia:
                 st.write(f"**Caixas encontrados para {data_selecionada}:**")
@@ -844,9 +890,10 @@ with abas_principais[1]:
 
             with col_inv1:
                 st.write("### 👥 Investidores")
-                response = supabase.table('investidores').select(
-                    'nome, valor_investido, valor_devolvido').execute()
-                investidores_data = response.data
+                investidores_data = buscar_registros_paginados(
+                    supabase.table('investidores').select(
+                        'nome, valor_investido, valor_devolvido')
+                )
 
                 if investidores_data:
                     df_investidores = pd.DataFrame(investidores_data)
@@ -871,9 +918,10 @@ with abas_principais[1]:
                             st.metric("⏳ Restante", formatar_moeda(restante))
 
                     st.divider()
-                    response = supabase.table('investidores').select(
-                        '*').order('nome').order('id').execute()
-                    investidores = response.data
+                    investidores = buscar_registros_paginados(
+                        supabase.table('investidores').select(
+                            '*').order('nome').order('id')
+                    )
 
                     st.write("**📋 Investimentos Individuais:**")
                     for inv in investidores:
@@ -937,9 +985,10 @@ with abas_principais[1]:
         # --- ABA FORNECEDORES ---
         with abas_admin[2]:
             st.subheader("📋 Contas a Pagar")
-            response = supabase.table('fornecedor').select(
-                '*').order('pago').order('nome').execute()
-            fornecedores = response.data
+            fornecedores = buscar_registros_paginados(
+                supabase.table('fornecedor').select(
+                    '*').order('pago').order('nome')
+            )
 
             if fornecedores:
                 fornecedores_pagos = [f for f in fornecedores if f['pago']]
@@ -1084,14 +1133,18 @@ with abas_principais[1]:
                         "Data fim:", datetime.now().date(), key="data_fim_caixa")
 
                 if st.button("📈 Gerar Relatório de Caixa", key="btn_relatorio_caixa"):
-                    response = supabase.table('caixa').select('*').gte('data', data_inicio.isoformat()).lte(
-                        'data', data_fim.isoformat()).order('data', desc=True).execute()
-                    caixas = response.data
+                    caixas = aplicar_estornos_nos_caixas(
+                        buscar_registros_paginados(
+                            supabase.table('caixa').select('*')
+                            .gte('data', data_inicio.isoformat())
+                            .lte('data', data_fim.isoformat())
+                            .order('data', desc=True)
+                        )
+                    )
 
                     if caixas:
                         df_caixa = pd.DataFrame(caixas)
-                        df_caixa["Total"] = df_caixa["dinheiro"] + \
-                            df_caixa["maquineta"] - df_caixa["retiradas"]
+                        df_caixa["Total"] = df_caixa["total_liquido"]
                         df_caixa["Total Geral"] = df_caixa["Total"] + \
                             df_caixa["conta_bancaria"]
 
@@ -1107,19 +1160,19 @@ with abas_principais[1]:
 
                         with col_stat1:
                             total_dinheiro = sum(
-                                [float(c['dinheiro'] or 0) for c in caixas])
+                                [c['dinheiro_liquido'] for c in caixas])
                             st.metric("💵 Total Dinheiro",
                                       formatar_moeda(total_dinheiro))
 
                         with col_stat2:
                             total_maquineta = sum(
-                                [float(c['maquineta'] or 0) for c in caixas])
+                                [c['maquineta_liquida'] for c in caixas])
                             st.metric("💳 Total Maquineta",
                                       formatar_moeda(total_maquineta))
 
                         with col_stat3:
                             total_retiradas = sum(
-                                [float(c['retiradas'] or 0) for c in caixas])
+                                [c['retiradas_liquidas'] for c in caixas])
                             st.metric("↗️ Total Retiradas",
                                       formatar_moeda(total_retiradas))
 
@@ -1141,8 +1194,9 @@ with abas_principais[1]:
             # --- RELATÓRIO DE FORNECEDORES ---
             with tab_relatorios[1]:
                 st.subheader("📋 Relatório de Fornecedores")
-                response = supabase.table('fornecedor').select('*').execute()
-                fornecedores = response.data
+                fornecedores = buscar_registros_paginados(
+                    supabase.table('fornecedor').select('*')
+                )
 
                 if fornecedores:
                     fornecedores_completo = []
@@ -1191,8 +1245,9 @@ with abas_principais[1]:
             # --- RELATÓRIO DE INVESTIMENTOS ---
             with tab_relatorios[2]:
                 st.subheader("📊 Relatório de Investimentos")
-                response = supabase.table('investidores').select('*').execute()
-                investidores_data = response.data
+                investidores_data = buscar_registros_paginados(
+                    supabase.table('investidores').select('*')
+                )
 
                 if investidores_data:
                     df_investidores = pd.DataFrame(investidores_data)
@@ -1267,9 +1322,13 @@ with abas_principais[1]:
                         "Data fim:", datetime.now().date(), key="data_fim_fluxo")
 
                 if st.button("📊 Gerar Fluxo de Caixa", key="btn_fluxo_caixa"):
-                    response_caixa = supabase.table('caixa').select(
-                        '*').gte('data', data_inicio_fluxo.isoformat()).lte('data', data_fim_fluxo.isoformat()).execute()
-                    caixas_periodo = response_caixa.data
+                    caixas_periodo = aplicar_estornos_nos_caixas(
+                        buscar_registros_paginados(
+                            supabase.table('caixa').select('*')
+                            .gte('data', data_inicio_fluxo.isoformat())
+                            .lte('data', data_fim_fluxo.isoformat())
+                        )
+                    )
 
                     totais = calcular_totais()
 
@@ -1302,8 +1361,7 @@ with abas_principais[1]:
                         if caixas_periodo:
                             df_fluxo = pd.DataFrame(caixas_periodo)
                             df_fluxo['data'] = pd.to_datetime(df_fluxo['data'])
-                            df_fluxo['total_dia'] = df_fluxo['dinheiro'] + \
-                                df_fluxo['maquineta'] - df_fluxo['retiradas']
+                            df_fluxo['total_dia'] = df_fluxo['total_liquido']
                             fluxo_medio = df_fluxo['total_dia'].mean()
                             st.metric("📊 Fluxo Médio Diário",
                                       formatar_moeda(fluxo_medio))
@@ -1339,11 +1397,11 @@ with abas_principais[1]:
                         composicao_data = {
                             'Categoria': ['Dinheiro', 'Maquineta', 'Bancário', 'Retiradas'],
                             'Valor': [
-                                sum([c['dinheiro'] or 0 for c in caixas_periodo]),
-                                sum([c['maquineta'] or 0 for c in caixas_periodo]),
+                                sum([c['dinheiro_liquido'] for c in caixas_periodo]),
+                                sum([c['maquineta_liquida'] for c in caixas_periodo]),
                                 sum([c['conta_bancaria']
                                     or 0 for c in caixas_periodo]),
-                                sum([c['retiradas'] or 0 for c in caixas_periodo]) * -1
+                                sum([c['retiradas_liquidas'] for c in caixas_periodo]) * -1
                             ]
                         }
                         df_composicao = pd.DataFrame(composicao_data)
@@ -1482,9 +1540,13 @@ with abas_principais[1]:
                         "Data fim:", datetime.now().date(), key="data_fim_bancario")
 
                 if st.button("📈 Gerar Relatório Bancário", key="btn_relatorio_bancario"):
-                    response = supabase.table('caixa').select(
-                        '*').gte('data', data_inicio.isoformat()).lte('data', data_fim.isoformat()).execute()
-                    caixas_periodo = response.data
+                    caixas_periodo = aplicar_estornos_nos_caixas(
+                        buscar_registros_paginados(
+                            supabase.table('caixa').select('*')
+                            .gte('data', data_inicio.isoformat())
+                            .lte('data', data_fim.isoformat())
+                        )
+                    )
 
                     if caixas_periodo:
                         df_bancario = pd.DataFrame(caixas_periodo)
@@ -1492,15 +1554,15 @@ with abas_principais[1]:
                             df_bancario['data'])
                         df_agrupado = df_bancario.groupby('data').agg({
                             'conta_bancaria': 'sum',
-                            'dinheiro': 'sum',
-                            'maquineta': 'sum',
-                            'retiradas': 'sum'
+                            'dinheiro_liquido': 'sum',
+                            'maquineta_liquida': 'sum',
+                            'retiradas_liquidas': 'sum'
                         }).reset_index()
 
                         total_bancario = df_agrupado['conta_bancaria'].sum()
-                        total_dinheiro = df_agrupado['dinheiro'].sum()
-                        total_maquineta = df_agrupado['maquineta'].sum()
-                        total_retiradas = df_agrupado['retiradas'].sum()
+                        total_dinheiro = df_agrupado['dinheiro_liquido'].sum()
+                        total_maquineta = df_agrupado['maquineta_liquida'].sum()
+                        total_retiradas = df_agrupado['retiradas_liquidas'].sum()
                         total_liquido = total_bancario + total_dinheiro + \
                             total_maquineta - total_retiradas
 
@@ -1525,7 +1587,7 @@ with abas_principais[1]:
                             'data')['conta_bancaria'])
 
                         st.subheader("📋 Detalhes por Data")
-                        for col in ['conta_bancaria', 'dinheiro', 'maquineta', 'retiradas']:
+                        for col in ['conta_bancaria', 'dinheiro_liquido', 'maquineta_liquida', 'retiradas_liquidas']:
                             df_agrupado[col] = df_agrupado[col].apply(
                                 formatar_moeda)
 
@@ -1573,9 +1635,12 @@ with abas_principais[1]:
             """)
 
             # Selecionar caixa para estorno
-            response = supabase.table('caixa').select(
-                '*').order('data', desc=True).order('hora_abertura', desc=True).execute()
-            caixas = response.data
+            caixas = aplicar_estornos_nos_caixas(
+                buscar_registros_paginados(
+                    supabase.table('caixa').select('*')
+                    .order('data', desc=True).order('hora_abertura', desc=True)
+                )
+            )
 
             if caixas:
                 opcoes_caixas = [
@@ -1906,8 +1971,7 @@ if st.session_state.auth_role == "admin":
         caixas_hoje = response.data
 
         if caixas_hoje:
-            total_hoje = sum([(c.get('dinheiro', 0) or 0) + (c.get('maquineta', 0)
-                             or 0) - (c.get('retiradas', 0) or 0) for c in caixas_hoje])
+            total_hoje = sum(c['total_liquido'] for c in caixas_hoje)
             st.sidebar.success(f"💰 Total hoje: {formatar_moeda(total_hoje)}")
         else:
             st.sidebar.info("ℹ️ Nenhum caixa hoje")
