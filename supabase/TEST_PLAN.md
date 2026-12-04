@@ -16,10 +16,9 @@ Cadastre os três UUIDs em `app_perfis`, com papéis `admin` e `operador`. Não 
 2. Execute `transactions.sql`.
 3. Execute `VERIFY_SETUP.sql`; o bloco deve terminar sem exceção.
 4. Cadastre os perfis de teste.
-5. Ajuste o nome de um perfil operador para `Operador Demonstração`.
-6. Execute `seed_demo.sql` uma única vez.
-7. Configure no Streamlit Secrets a URL e a chave pública/anon do projeto.
-8. Inicie a aplicação e teste cada conta em uma sessão/navegador separado.
+5. Execute `seed_demo.sql` uma única vez.
+6. Configure no Streamlit Secrets a URL e a chave pública/anon do projeto.
+7. Inicie a aplicação e teste cada conta em uma sessão/navegador separado.
 
 ## Casos de teste
 
