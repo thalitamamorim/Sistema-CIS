@@ -715,7 +715,17 @@ with abas_principais[1]:
                                   key="admin_senha_input")
 
             if st.button("Entrar", key="btn_login"):
-                if usuario == "admin" and senha == "evento123":
+                admin_config = st.secrets.get("admin", {})
+                usuario_configurado = admin_config.get("username")
+                senha_configurada = admin_config.get("password")
+
+                if not usuario_configurado or not senha_configurada:
+                    st.error(
+                        "Acesso administrativo não configurado. "
+                        "Defina [admin].username e [admin].password "
+                        "nas configurações de secrets."
+                    )
+                elif usuario == usuario_configurado and senha == senha_configurada:
                     st.session_state.admin_logado = True
                     st.session_state.admin_usuario = usuario
                     st.rerun()
@@ -1737,8 +1747,9 @@ with abas_principais[2]:
             with st.expander("👤 Área Administrativa"):
                 st.write("""
                 **🔹 ACESSO ADMIN:**
-                - Login: admin
-                - Senha: evento123
+                - As credenciais são definidas pelo responsável pela implantação
+                - Configure [admin].username e [admin].password em Streamlit Secrets
+                - Não compartilhe credenciais em código, tutoriais ou repositórios
                 
                 **🔹 RELATÓRIOS COMPLETOS:**
                 1. Acesse a aba 'Admin'
