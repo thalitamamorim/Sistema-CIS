@@ -7,7 +7,7 @@ Este diretório prepara uma instalação demonstrativa nova, com dados fictício
 1. Crie um projeto Supabase exclusivo para demonstração.
 2. Execute `schema.sql` no SQL Editor.
 3. Execute `transactions.sql` no SQL Editor.
-4. Em Authentication → Users, crie manualmente um usuário para o administrador e um para cada operador.
+4. Em Authentication → Users, crie manualmente um usuário para o administrador e um para cada operador.\n5. Execute `VERIFY_SETUP.sql` após instalar as tabelas e RPCs.\n6. Cadastre os perfis e execute `seed_demo.sql` para inserir dados fictícios (uma única vez).\n7. Siga os casos descritos em `TEST_PLAN.md`.
 5. Copie o UUID de cada usuário e cadastre seu perfil na tabela `public.app_perfis`, usando o SQL Editor:
 
 ```sql
