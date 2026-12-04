@@ -1010,8 +1010,6 @@ with abas_principais[1]:
                             st.rerun()
                         except Exception as e:
                             st.error(f"Erro ao cadastrar fornecedor: {e}")
-                    time.sleep(1)
-                    st.rerun()
                 else:
                     st.error("❌ Preencha os campos obrigatórios")
         # --- ABA RELATÓRIOS ---
@@ -1557,9 +1555,16 @@ with abas_principais[1]:
                             key="tipo_estorno"
                         )
 
-                        valor_atual = caixa_dados[tipo_estorno] or 0
+                        valor_original = float(caixa_dados[tipo_estorno] or 0)
+                        estornos_existentes = buscar_estornos_caixa(idx)
+                        total_ja_estornado = sum(
+                            float(item['valor_estorno'] or 0)
+                            for item in estornos_existentes
+                            if item['tipo_lancamento'] == tipo_estorno
+                        )
+                        valor_atual = max(0.0, valor_original - total_ja_estornado)
                         st.write(
-                            f"**Valor atual em {tipo_estorno}:** {formatar_moeda(valor_atual)}")
+                            f"**Valor ainda disponível para estorno em {tipo_estorno}:** {formatar_moeda(valor_atual)}")
 
                         valor_estorno = st.number_input(
                             "Valor a estornar:",
@@ -1567,7 +1572,7 @@ with abas_principais[1]:
                             max_value=float(valor_atual),
                             value=0.0,
                             format="%.2f",
-                            key="valor_estorno"
+                            key=f"valor_estorno_{idx}_{tipo_estorno}"
                         )
 
                     with col_est2:
