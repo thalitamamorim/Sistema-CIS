@@ -228,6 +228,53 @@ grant execute on function public.usuario_admin() to authenticated;
 grant execute on function public.usuario_operador() to authenticated;
 
 
+
+-- Operadores só podem fechar o próprio caixa uma vez.
+-- Após o fechamento, somente um administrador pode corrigir o registro.
+create or replace function public.validar_atualizacao_caixa()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $
+begin
+    if public.usuario_admin() then
+        return new;
+    end if;
+
+    if not public.usuario_operador()
+       or old.operador_id is distinct from auth.uid()
+       or new.operador_id is distinct from old.operador_id then
+        raise exception 'Operador sem permissão para alterar este caixa';
+    end if;
+
+    if old.hora_fechamento is not null then
+        raise exception 'Caixa fechado não pode ser alterado pelo operador';
+    end if;
+
+    if new.data is distinct from old.data
+       or new.hora_abertura is distinct from old.hora_abertura
+       or new.nome_funcionario is distinct from old.nome_funcionario then
+        raise exception 'Dados de identificação do caixa não podem ser alterados';
+    end if;
+
+    if new.hora_fechamento is null then
+        raise exception 'O operador só pode atualizar o caixa para fechá-lo';
+    end if;
+
+    return new;
+end;
+$;
+
+drop trigger if exists trg_validar_atualizacao_caixa on public.caixa;
+create trigger trg_validar_atualizacao_caixa
+before update on public.caixa
+for each row execute function public.validar_atualizacao_caixa();
+
+revoke all on function public.validar_atualizacao_caixa() from public, anon;
+grant execute on function public.validar_atualizacao_caixa() to authenticated;
+
+
 -- Operações financeiras transacionais ficam em transactions.sql.
 -- A autenticação é feita pelo Supabase Auth. Perfis são cadastrados manualmente
 -- em app_perfis, e as políticas limitam operadores aos próprios caixas.
