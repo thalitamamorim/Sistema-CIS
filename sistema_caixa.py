@@ -464,8 +464,17 @@ with abas_principais[0]:
         col1, col2 = st.columns(2)
 
         with col1:
-            nome_func = st.text_input(
-                "👤 Nome da Funcionária", key="nome_funcionaria")
+            if st.session_state.auth_role == "operador":
+                nome_func = st.session_state.auth_nome
+                st.text_input(
+                    "👤 Operador autenticado",
+                    value=nome_func,
+                    disabled=True,
+                    key="nome_funcionaria_autenticada"
+                )
+            else:
+                nome_func = st.text_input(
+                    "👤 Nome da Funcionária", key="nome_funcionaria")
 
             if nome_func:
                 data_hoje = obter_horario_brasilia().date().isoformat()
@@ -751,7 +760,7 @@ with abas_principais[1]:
     if st.session_state.auth_role != "admin":
         st.warning("Esta área é exclusiva para administradores.")
     else:
-    st.header("👤 Área Administrativa")
+        st.header("👤 Área Administrativa")
 
         st.subheader("📊 Dashboard Financeiro")
         totais = calcular_totais()
