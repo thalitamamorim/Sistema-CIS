@@ -9,7 +9,7 @@ Este diretório prepara uma instalação demonstrativa nova, com dados inteirame
 3. Execute `transactions.sql` no SQL Editor.
 4. Execute `security_hardening.sql` no SQL Editor para otimizar as políticas RLS e restringir a função interna do trigger.
 5. Em Authentication → Users, crie manualmente uma conta para o administrador e uma para cada operador.
-5. Copie os UUIDs e cadastre os perfis em `public.app_perfis`, pelo SQL Editor:
+6. Copie os UUIDs e cadastre os perfis em `public.app_perfis`, pelo SQL Editor:
 
 ```sql
 insert into public.app_perfis (user_id, nome, role, ativo)
