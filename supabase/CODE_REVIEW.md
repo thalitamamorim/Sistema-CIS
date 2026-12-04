@@ -57,8 +57,9 @@ Revisão estática do código na branch `feat/cis-demo-database-schema`, complem
 
 ## Auditoria complementar — 04/12/2026
 
-- O head atual da branch foi conferido: `a88e2db8254d8faf177be982f6722173e54dadf7`.
+- O head atual da branch foi conferido após esta atualização documental; o hash final consta no histórico do GitHub.
 - O workflow mais recente nesse head terminou com sucesso; as etapas de compilação Python e validação estrutural SQL passaram.
+- O script `VERIFY_SETUP.sql` foi executado novamente no projeto demo em 04/12/2026 e terminou sem exceção. A conferência de contagem confirmou 2 perfis, 1 caixa, 2 itens de estoque e 1 registro em cada tabela demonstrativa de fornecedores, pagamentos, investidores, devoluções e estornos.
 - As permissões efetivas no banco foram consultadas diretamente: as quatro RPCs financeiras e os helpers `usuario_admin()`/`usuario_operador()` não são executáveis por `anon` nem por `PUBLIC`; são executáveis por `authenticated`. A função de trigger não é executável diretamente por esses papéis.
 - As policies efetivas foram conferidas: operador só insere/atualiza estoque associado ao próprio caixa aberto; a leitura de estoque pode incluir caixas próprios já fechados; tabelas administrativas permanecem restritas ao admin.
 - O Advisor ainda retorna um aviso de proteção contra senhas comprometidas desativada e seis avisos de funções `SECURITY DEFINER` executáveis por `authenticated`. As permissões de RPCs e helpers são necessárias no desenho atual e possuem verificações internas/policies; não foram removidas para silenciar o Advisor.
