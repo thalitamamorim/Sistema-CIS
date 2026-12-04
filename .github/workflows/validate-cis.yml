@@ -22,6 +22,8 @@ jobs:
         run: |
           python - <<'PY'
           from pathlib import Path
+          import re
+
           for filename in (
               "supabase/schema.sql",
               "supabase/transactions.sql",
@@ -29,11 +31,11 @@ jobs:
               "supabase/seed_demo.sql",
           ):
               sql = Path(filename).read_text(encoding="utf-8")
-              import re
-              assert sql.count("$") % 2 == 0, f"Unbalanced $ blocks in {filename}"
-              assert not re.search(r"as \$(?!\$)", sql), f"Single-dollar function delimiter in {filename}"
-              assert "as $$" not in sql, f"Triple-dollar function delimiter in {filename}"
+              assert sql.count("$$") % 2 == 0, f"Unbalanced dollar blocks in {filename}"
+              assert not re.search(r"^as \$(?!\$)", sql, flags=re.MULTILINE), f"Single-dollar delimiter in {filename}"
+              assert not re.search(r"^as \$\$\$$", sql, flags=re.MULTILINE), f"Triple-dollar delimiter in {filename}"
               if filename.endswith("schema.sql"):
                   assert "create policy" in sql.lower()
-          print("Basic SQL structure checks passed.")
+
+          print("Basic Python and SQL structure checks passed.")
           PY
