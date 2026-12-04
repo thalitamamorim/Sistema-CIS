@@ -1889,7 +1889,7 @@ with footer_col3:
                obter_horario_brasilia().strftime("%d/%m/%Y %H:%M"))
 
 # --- BOTÕES DE AÇÃO RÁPIDA ---
-if st.session_state.admin_logado:
+if st.session_state.auth_role == "admin":
     st.sidebar.write("---")
     st.sidebar.subheader("⚡ Ações Rápidas")
 
