@@ -1942,11 +1942,11 @@ with abas_principais[2]:
         st.subheader("❓ Perguntas Frequentes")
         faq_items = [
             {"pergunta": "Digitei um valor errado no caixa, e agora?",
-                "resposta": "Use a opção 'Editar Caixa Existente' para corrigir. Selecione seu nome, escolha o caixa e ajuste os valores."},
+                "resposta": "A edição de caixas existentes é restrita ao administrador. Solicite a correção ao responsável pelo sistema."},
             {"pergunta": "Registrei a quantidade errada no estoque?",
                 "resposta": "Acesse a seção de estoque com sua conta autenticada e ajuste as quantidades dos itens permitidos."},
             {"pergunta": "Posso editar caixas de outros dias?",
-                "resposta": "Sim, basta selecionar a data desejada no modo 'Editar Caixa Existente'."},
+                "resposta": "Somente o administrador pode editar caixas existentes, inclusive os de outros dias."},
             {"pergunta": "Como visualizar relatórios completos?",
                 "resposta": "Acesse a área Admin → Relatórios para uma visão detalhada de todos os dados."},
             {"pergunta": "Esqueci minhas credenciais administrativas?",
