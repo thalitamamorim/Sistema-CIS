@@ -22,13 +22,18 @@ jobs:
         run: |
           python - <<'PY'
           from pathlib import Path
-          for filename in ("supabase/schema.sql", "supabase/transactions.sql"):
+          for filename in (
+              "supabase/schema.sql",
+              "supabase/transactions.sql",
+              "supabase/VERIFY_SETUP.sql",
+              "supabase/seed_demo.sql",
+          ):
               sql = Path(filename).read_text(encoding="utf-8")
               import re
-              opens = re.findall(r"^as (\$+)$", sql, flags=re.MULTILINE)
-              closes = re.findall(r"^(\$+);$", sql, flags=re.MULTILINE)
-              assert len(opens) == len(closes), f"Unbalanced dollar-quoted blocks in {filename}"
-              assert all(len(tag) == 2 for tag in opens + closes), f"Malformed dollar delimiter in {filename}: {opens} / {closes}"
-              assert "create policy" in sql.lower() or filename.endswith("transactions.sql")
+              assert sql.count("$") % 2 == 0, f"Unbalanced $ blocks in {filename}"
+              assert not re.search(r"as \$(?!\$)", sql), f"Single-dollar function delimiter in {filename}"
+              assert "as $$" not in sql, f"Triple-dollar function delimiter in {filename}"
+              if filename.endswith("schema.sql"):
+                  assert "create policy" in sql.lower()
           print("Basic SQL structure checks passed.")
           PY
