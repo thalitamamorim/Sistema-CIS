@@ -1,103 +1,52 @@
 # Sistema CIS — Gestão Financeira e Operacional para Eventos
 
-Projeto independente de uma aplicação web para apoiar rotinas financeiras e operacionais de eventos. Foi desenvolvido como proposta de solução e passou por testes realizados durante o desenvolvimento; **não foi implantado nem adotado por uma empresa**.
+Projeto independente de uma aplicação web para apoiar rotinas financeiras e operacionais de eventos. Foi desenvolvido como proposta de solução e passou por testes durante o desenvolvimento; não foi implantado nem adotado por uma empresa.
 
-> **Estado do projeto:** protótipo funcional em desenvolvimento/testes. Não apresentar como sistema em produção.
+> **Estado:** protótipo em preparação para demonstração. Não apresentar como sistema em produção.
 
-## Funcionalidades implementadas
+## Funcionalidades
 
-- Abertura e acompanhamento de caixa.
-- Registro de movimentações, pagamentos e retiradas.
-- Controle de estoque e movimentações de produtos.
-- Cadastro e acompanhamento de fornecedores e pagamentos.
-- Registro de investimentos e estornos.
-- Acompanhamento de informações bancárias.
-- Painéis e relatórios financeiros.
-- Exportação de dados para CSV e Excel.
+- Abertura e fechamento de caixa.
+- Registro de valores, retiradas e estornos.
+- Controle de lançamentos de estoque.
+- Cadastro de fornecedores e histórico de pagamentos.
+- Registro de investimentos e devoluções.
+- Painéis, relatórios e exportação de dados.
 
 ## Tecnologias
 
-| Tecnologia | Uso |
-| --- | --- |
-| Python | Linguagem principal e regras da aplicação |
-| Streamlit | Interface web |
-| Supabase | Persistência e acesso aos dados |
-| Pandas | Organização e processamento de dados |
+Python, Streamlit, Supabase, Pandas.
 
-As dependências Python estão listadas em `requirements.txt`.
-
-## Estrutura atual
-
-```text
-Sistema-CIS/
-├── sistema_caixa.py
-├── requirements.txt
-├── .gitignore
-└── README.md
-```
-
-A aplicação está concentrada atualmente no arquivo principal `sistema_caixa.py`. Uma possível evolução é separar interface, regras de negócio e acesso a dados em módulos.
-
-## Como executar localmente
-
-1. Tenha Python instalado.
-2. Clone este repositório e entre na pasta do projeto.
-3. Crie e ative um ambiente virtual.
-4. Instale as dependências.
-5. Configure as credenciais em Streamlit Secrets.
-6. Inicie a aplicação.
+## Executar localmente
 
 ```bash
 git clone https://github.com/thalitamamorim/Sistema-CIS.git
 cd Sistema-CIS
-
 python -m venv .venv
-source .venv/bin/activate  # macOS/Linux
-# No Windows: .venv\\Scripts\\activate
-
+source .venv/bin/activate
+# Windows: .venv\\Scripts\\activate
 pip install -r requirements.txt
 ```
 
-Crie o arquivo `.streamlit/secrets.toml` localmente (a pasta pode precisar ser criada) com esta estrutura:
+Crie `.streamlit/secrets.toml` com a URL e a chave pública do seu projeto Supabase:
 
 ```toml
 [supabase]
-url = "SUA_URL_DO_SUPABASE"
-key = "SUA_CHAVE_PUBLICAVEL_DO_SUPABASE"
-
-[admin]
-username = "SEU_USUARIO_ADMIN"
-password = "DEFINA_UMA_SENHA_FORTE"
+url = "https://SEU-PROJETO.supabase.co"
+key = "SUA_CHAVE_PUBLICA_ANON"
 ```
 
-Depois, execute:
+Execute `streamlit run sistema_caixa.py`.
 
-```bash
-streamlit run sistema_caixa.py
-```
+## Banco demonstrativo e perfis
 
-**Nunca** envie `.streamlit/secrets.toml`, senhas ou chaves privadas ao GitHub. O arquivo está listado no `.gitignore`. Para implantação no Streamlit Community Cloud, cadastre os mesmos campos na área de Secrets das configurações do aplicativo.
+Consulte [supabase/README.md](supabase/README.md). O schema e as RPCs desta branch são uma reconstrução inferida do código e devem ser testados em um projeto Supabase novo, usando dados fictícios.
 
-## Segurança — atenção antes de qualquer implantação
+- `admin`: acesso aos caixas e áreas administrativas.
+- `operador`: abre e fecha os próprios caixas e acessa o estoque vinculado aos próprios caixas.
 
-- Use somente a chave pública/anon (ou publishable key) do Supabase no campo `key`; nunca use a chave `service_role` no cliente da aplicação.
-- Configure e valide políticas de Row Level Security (RLS) no Supabase para todas as tabelas acessadas.
-- O login administrativo da interface é uma verificação da aplicação e **não substitui** autenticação e autorização no banco de dados.
-- Use credenciais próprias e exclusivas para cada ambiente e troque qualquer senha que já tenha sido publicada no histórico do repositório.
-- Não conecte uma demonstração pública a dados reais ou sensíveis.
+Use apenas a chave pública/anon no Streamlit Secrets. **Nunca** use a chave `service_role` no cliente, navegador, repositório ou variável pública. Não publique senhas ou tokens.
 
-## Contexto e objetivo
+## Contexto para portfólio
 
-Este trabalho foi desenvolvido de forma independente como estudo prático de desenvolvimento de aplicações web, integração com banco de dados e organização de informações financeiras. A solução foi apresentada ao proprietário de um pequeno negócio como proposta, mas não houve implantação ou uso operacional pela empresa.
-
-## Próximas melhorias possíveis
-
-- Separar a aplicação em módulos menores.
-- Criar testes automatizados para regras de negócio.
-- Fortalecer autenticação, autorização e gestão de sessões.
-- Revisar as políticas RLS e os fluxos de acesso ao Supabase.
-- Adicionar imagens próprias da interface e documentação técnica.
-
----
-
-Desenvolvido como projeto independente para fins de estudo e demonstração.
+Este é um projeto independente desenvolvido como estudo prático de Python, Streamlit, integração com banco de dados, regras de negócio e controle de acesso. Foi apresentado como proposta a um pequeno negócio, mas não houve implantação ou adoção pela empresa.
