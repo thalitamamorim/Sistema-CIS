@@ -33,7 +33,7 @@ Não use a chave `service_role`. O aplicativo autentica cada pessoa pelo Supabas
 
 ## Perfis e permissões
 
-- **operador:** abre e fecha os próprios caixas e acessa o estoque vinculado aos próprios caixas.
+- **operador:** abre caixas vinculados à própria conta, fecha apenas caixas próprios ainda abertos e acessa o estoque vinculado a eles. Após o fechamento, só o administrador pode alterar o caixa.
 - **admin:** acessa todos os caixas e as áreas administrativas, incluindo relatórios, fornecedores, investidores, pagamentos e estornos.
 - Perfis são atribuídos manualmente pelo administrador no banco. Não existe cadastro público de contas nem opção de o usuário escolher o próprio papel.
 - Desative um acesso definindo `ativo = false` em `app_perfis`.
