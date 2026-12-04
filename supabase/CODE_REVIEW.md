@@ -13,7 +13,7 @@ Revisão estática do código na branch `feat/cis-demo-database-schema`, complem
 - No banco demo, foi consultado o privilégio efetivo: as quatro RPCs financeiras e os helpers de perfil não são executáveis por `anon` nem por `PUBLIC`; são executáveis por `authenticated`. A função de trigger não é executável diretamente por esses papéis.
 - RLS habilitado nas tabelas de negócio e em `app_perfis`.
 - Seed com dados inteiramente fictícios.
-- Validação estática do workflow GitHub Actions já passou anteriormente para compilação Python e estrutura SQL.
+- Validação estática do GitHub Actions executada no commit `5ec9f3786a047148bfb36cff76c55a9327c3f4fa`: compilação/sintaxe Python e estrutura SQL concluídas com sucesso.
 - O projeto Supabase demonstrativo foi criado separadamente, os SQLs de schema, transações e hardening foram aplicados, os perfis demo foram cadastrados e o seed foi executado.
 - Testes de leitura simulando os papéis autenticados confirmaram o escopo esperado: operador vê seus registros operacionais, sem acesso às tabelas administrativas; admin vê os registros administrativos e o caixa demo.
 
@@ -21,9 +21,9 @@ Revisão estática do código na branch `feat/cis-demo-database-schema`, complem
 
 1. As funções financeiras `SECURITY DEFINER` são intencionalmente chamáveis por `authenticated`, pois a aplicação usa RPCs e cada função valida `usuario_admin()`. O Supabase Advisor sinaliza essas funções e os helpers de perfil; o alerta deve ser interpretado considerando esse desenho, não resolvido removendo permissões indiscriminadamente.
 2. A proteção contra senhas comprometidas do Supabase Auth continua desativada e deve ser habilitada nas configurações de Auth antes de uma demonstração com credenciais reutilizadas ou antes de qualquer uso real.
-3. Há vários tratamentos de exceção na aplicação que exibem o texto bruto da exceção ao usuário. Recomenda-se padronizar mensagens amigáveis e registrar detalhes técnicos sem expor informações internas.
-4. A aplicação ainda usa `float` em cálculos monetários. Para maior precisão financeira, substituir por `Decimal` e testar arredondamentos e totais antes de qualquer uso operacional.
-5. `executar_query` usa um dicionário mutável como valor padrão (`filtros={}`); trocar por `None` e inicializar o dicionário dentro da função é uma melhoria de qualidade.
+3. Os tratamentos de exceção da camada de acesso a dados e das operações financeiras foram ajustados para mostrar mensagens genéricas ao usuário e registrar detalhes técnicos com `logging.exception`, sem expor a mensagem bruta do banco na interface. Ainda é recomendável revisar mensagens de validação e fluxos menos usados durante os testes funcionais.
+4. A aplicação ainda usa `float` e componentes numéricos de ponto flutuante em diversos cálculos e campos monetários. Uma migração completa para `Decimal` exige revisão de todos os cálculos, formulários, métricas e serialização para o Supabase; permanece pendente e deve ser testada antes de qualquer uso operacional.
+5. Corrigido: `executar_query` agora usa `filtros=None` e inicializa o dicionário dentro da função, evitando argumento padrão mutável.
 6. O seed seleciona o primeiro operador ativo por data de criação. Isso é determinístico na base demo atual, mas, em um ambiente com vários operadores, deve-se identificar explicitamente o perfil escolhido para evitar associação inesperada.
 
 ## Estado do ambiente demonstrativo
@@ -41,8 +41,8 @@ Revisão estática do código na branch `feat/cis-demo-database-schema`, complem
 1. Configurar os Secrets do Streamlit com a URL e a chave pública/anon do projeto demo. Nunca usar `service_role` no app cliente nem compartilhar segredos no chat.
 2. Executar o plano em `TEST_PLAN.md` com duas contas de operador e uma de administrador, em sessões separadas.
 3. Testar login, logout, abertura/fechamento de caixa, estoque, pagamentos, estornos, devoluções, relatórios e exportações.
-4. Corrigir e testar a precisão monetária com `Decimal`.
-5. Padronizar mensagens de erro sem exibir detalhes internos.
+4. Migrar cálculos e entradas monetárias de `float` para `Decimal`, com testes de arredondamento e totais.
+5. Concluir a revisão das mensagens e dos fluxos de erro em teste funcional.
 6. Habilitar a proteção contra senhas comprometidas e revisar novamente o Supabase Advisor.
 
 ## Limites desta revisão
