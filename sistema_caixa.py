@@ -464,17 +464,13 @@ with abas_principais[0]:
         col1, col2 = st.columns(2)
 
         with col1:
-            if st.session_state.auth_role == "operador":
-                nome_func = st.session_state.auth_nome
-                st.text_input(
-                    "👤 Operador autenticado",
-                    value=nome_func,
-                    disabled=True,
-                    key="nome_funcionaria_autenticada"
-                )
-            else:
-                nome_func = st.text_input(
-                    "👤 Nome da Funcionária", key="nome_funcionaria")
+            nome_func = st.session_state.auth_nome
+            st.text_input(
+                "👤 Usuário autenticado",
+                value=nome_func,
+                disabled=True,
+                key="nome_funcionaria_autenticada"
+            )
 
             if nome_func:
                 data_hoje = obter_horario_brasilia().date().isoformat()
