@@ -1154,11 +1154,15 @@ with abas_principais[1]:
                         df_caixa["Total Geral"] = df_caixa["Total"] + \
                             df_caixa["conta_bancaria"]
 
-                        for col in ['dinheiro', 'maquineta', 'retiradas', 'conta_bancaria', 'Total', 'Total Geral']:
+                        df_caixa["Dinheiro líquido"] = df_caixa["dinheiro_liquido"].apply(formatar_moeda)
+                        df_caixa["Maquineta líquida"] = df_caixa["maquineta_liquida"].apply(formatar_moeda)
+                        df_caixa["Retiradas líquidas"] = df_caixa["retiradas_liquidas"].apply(formatar_moeda)
+                        for col in ['conta_bancaria', 'Total', 'Total Geral']:
                             df_caixa[col] = df_caixa[col].apply(formatar_moeda)
 
-                        st.dataframe(df_caixa[['data', 'nome_funcionario', 'hora_abertura', 'hora_fechamento', 'dinheiro', 'maquineta',
-                                     'retiradas', 'conta_bancaria', 'Total', 'Total Geral']], use_container_width=True, height=400)
+                        st.dataframe(df_caixa[['data', 'nome_funcionario', 'hora_abertura', 'hora_fechamento',
+                                     'Dinheiro líquido', 'Maquineta líquida', 'Retiradas líquidas',
+                                     'conta_bancaria', 'Total', 'Total Geral']], use_container_width=True, height=400)
 
                         st.subheader("📈 Estatísticas")
                         col_stat1, col_stat2, col_stat3, col_stat4 = st.columns(
@@ -1592,18 +1596,23 @@ with abas_principais[1]:
                         st.line_chart(df_agrupado.set_index(
                             'data')['conta_bancaria'])
 
+                        st.subheader("📈 Análise de Tendência")
+                        if len(df_agrupado) > 1:
+                            df_agrupado['variação'] = df_agrupado['conta_bancaria'].pct_change() * 100
+                        else:
+                            df_agrupado['variação'] = None
+
+                        df_agrupado['variação'] = df_agrupado['variação'].apply(
+                            lambda valor: f"{valor:.2f}%" if pd.notna(valor) else "—"
+                        )
                         st.subheader("📋 Detalhes por Data")
                         for col in ['conta_bancaria', 'dinheiro_liquido', 'maquineta_liquida', 'retiradas_liquidas']:
-                            df_agrupado[col] = df_agrupado[col].apply(
-                                formatar_moeda)
+                            df_agrupado[col] = df_agrupado[col].apply(formatar_moeda)
 
                         st.dataframe(
                             df_agrupado, use_container_width=True, height=300)
 
-                        st.subheader("📈 Análise de Tendência")
                         if len(df_agrupado) > 1:
-                            df_agrupado['variação'] = df_agrupado['conta_bancaria'].pct_change(
-                            ) * 100
                             col_tend1, col_tend2 = st.columns(2)
 
                             with col_tend1:
