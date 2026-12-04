@@ -74,6 +74,12 @@ create table if not exists public.estornos_caixa (
 create index if not exists idx_caixa_data on public.caixa(data);
 create index if not exists idx_caixa_funcionario_data
     on public.caixa(nome_funcionario, data desc);
+
+-- Impede dois caixas abertos para o mesmo funcionário no mesmo dia.
+-- Em uma base demonstrativa nova, não há registros legados duplicados.
+create unique index if not exists uq_caixa_aberto_funcionario_dia
+    on public.caixa(data, lower(btrim(nome_funcionario)))
+    where hora_fechamento is null;
 create index if not exists idx_estoque_data on public.estoque(data desc);
 create index if not exists idx_estoque_responsavel on public.estoque(responsavel);
 create index if not exists idx_estoque_caixa_id on public.estoque(caixa_id);
@@ -98,11 +104,7 @@ alter table public.historico_pagamentos enable row level security;
 alter table public.investidores enable row level security;
 alter table public.estornos_caixa enable row level security;
 
--- Observações para a próxima revisão:
--- 1. O código atual grava estorno na tabela e também reduz o valor original
---    em caixa; calcular_totais() subtrai novamente os estornos. Definir uma
---    única estratégia contábil antes de usar a aplicação.
--- 2. O pagamento do fornecedor é gravado em duas requisições separadas
---    (histórico e fornecedor). Migrar para uma função SQL/RPC transacional.
--- 3. O login administrativo atual na interface Streamlit não substitui
---    autorização no banco de dados.
+-- Operações financeiras transacionais ficam em transactions.sql.
+-- O login administrativo atual na interface Streamlit não autentica no
+-- Supabase. As RPCs estão liberadas somente para o papel authenticated;
+-- implementar login Supabase no servidor antes de chamar essas funções.
