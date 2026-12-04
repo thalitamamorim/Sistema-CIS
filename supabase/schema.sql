@@ -254,8 +254,10 @@ begin
 
     if new.data is distinct from old.data
        or new.hora_abertura is distinct from old.hora_abertura
-       or new.nome_funcionario is distinct from old.nome_funcionario then
-        raise exception 'Dados de identificação do caixa não podem ser alterados';
+       or new.nome_funcionario is distinct from old.nome_funcionario
+       or new.conta_bancaria is distinct from old.conta_bancaria
+       or new.created_at is distinct from old.created_at then
+        raise exception 'Dados de identificação e saldo bancário não podem ser alterados pelo operador';
     end if;
 
     if new.hora_fechamento is null then
