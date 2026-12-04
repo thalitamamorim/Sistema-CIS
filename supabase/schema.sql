@@ -9,6 +9,7 @@ create table if not exists public.caixa (
     hora_abertura time without time zone not null,
     hora_fechamento time without time zone,
     nome_funcionario text not null,
+    operador_id uuid references auth.users(id) on delete restrict,
     dinheiro numeric(12, 2) not null default 0 check (dinheiro >= 0),
     maquineta numeric(12, 2) not null default 0 check (maquineta >= 0),
     conta_bancaria numeric(12, 2) not null default 0 check (conta_bancaria >= 0),
@@ -107,7 +108,7 @@ create index if not exists idx_investidores_nome on public.investidores(nome);
 create index if not exists idx_historico_devolucoes_investidor_data
     on public.historico_devolucoes_investidor(investidor_id, data_devolucao desc);
 
--- Segurança: RLS habilitado e nenhuma política permissiva criada.
+-- Segurança: RLS e políticas por perfil.
 -- Com isso, clientes sem política/autorização não acessam as tabelas.
 -- A aplicação Streamlit precisa de uma estratégia de acesso segura antes
 -- de funcionar com estas tabelas: autenticação/autorização e políticas RLS
@@ -121,7 +122,112 @@ alter table public.investidores enable row level security;
 alter table public.historico_devolucoes_investidor enable row level security;
 alter table public.estornos_caixa enable row level security;
 
+
+-- Perfis e papéis vinculados ao Supabase Auth.
+create table if not exists public.app_perfis (
+    user_id uuid primary key references auth.users(id) on delete cascade,
+    nome text not null,
+    role text not null check (role in ('admin', 'operador')),
+    ativo boolean not null default true,
+    created_at timestamptz not null default now()
+);
+create index if not exists idx_caixa_operador_data
+    on public.caixa(operador_id, data desc);
+
+create or replace function public.usuario_admin()
+returns boolean language sql stable security definer set search_path = ''
+as $
+    select exists (
+        select 1 from public.app_perfis p
+        where p.user_id = auth.uid() and p.ativo and p.role = 'admin'
+    );
+$;
+
+create or replace function public.usuario_operador()
+returns boolean language sql stable security definer set search_path = ''
+as $
+    select exists (
+        select 1 from public.app_perfis p
+        where p.user_id = auth.uid() and p.ativo and p.role = 'operador'
+    );
+$;
+
+alter table public.app_perfis enable row level security;
+create policy "usuario le apenas o proprio perfil"
+    on public.app_perfis for select to authenticated
+    using (user_id = auth.uid() and ativo = true);
+
+create policy "caixa visivel ao dono ou admin" on public.caixa
+    for select to authenticated
+    using (operador_id = auth.uid() or public.usuario_admin());
+create policy "operador abre proprio caixa" on public.caixa
+    for insert to authenticated
+    with check (
+        (public.usuario_operador() and operador_id = auth.uid())
+        or public.usuario_admin()
+    );
+create policy "operador atualiza proprio caixa" on public.caixa
+    for update to authenticated
+    using (operador_id = auth.uid() or public.usuario_admin())
+    with check (operador_id = auth.uid() or public.usuario_admin());
+create policy "admin remove caixa" on public.caixa
+    for delete to authenticated using (public.usuario_admin());
+
+create policy "estoque do caixa ou admin" on public.estoque
+    for select to authenticated
+    using (
+        public.usuario_admin() or exists (
+            select 1 from public.caixa c
+            where c.id = estoque.caixa_id and c.operador_id = auth.uid()
+        )
+    );
+create policy "estoque do caixa insert" on public.estoque
+    for insert to authenticated
+    with check (
+        public.usuario_admin() or exists (
+            select 1 from public.caixa c
+            where c.id = estoque.caixa_id and c.operador_id = auth.uid()
+        )
+    );
+create policy "estoque do caixa update" on public.estoque
+    for update to authenticated
+    using (
+        public.usuario_admin() or exists (
+            select 1 from public.caixa c
+            where c.id = estoque.caixa_id and c.operador_id = auth.uid()
+        )
+    )
+    with check (
+        public.usuario_admin() or exists (
+            select 1 from public.caixa c
+            where c.id = estoque.caixa_id and c.operador_id = auth.uid()
+        )
+    );
+create policy "admin remove estoque" on public.estoque
+    for delete to authenticated using (public.usuario_admin());
+
+create policy "fornecedor admin only" on public.fornecedor
+    for all to authenticated using (public.usuario_admin())
+    with check (public.usuario_admin());
+create policy "historico pagamentos admin only" on public.historico_pagamentos
+    for all to authenticated using (public.usuario_admin())
+    with check (public.usuario_admin());
+create policy "investidores admin only" on public.investidores
+    for all to authenticated using (public.usuario_admin())
+    with check (public.usuario_admin());
+create policy "historico devolucoes admin only" on public.historico_devolucoes_investidor
+    for all to authenticated using (public.usuario_admin())
+    with check (public.usuario_admin());
+create policy "estornos admin only" on public.estornos_caixa
+    for all to authenticated using (public.usuario_admin())
+    with check (public.usuario_admin());
+
+revoke all on function public.usuario_admin() from public, anon;
+revoke all on function public.usuario_operador() from public, anon;
+grant execute on function public.usuario_admin() to authenticated;
+grant execute on function public.usuario_operador() to authenticated;
+
+
 -- Operações financeiras transacionais ficam em transactions.sql.
--- O login administrativo atual na interface Streamlit não autentica no
--- Supabase. As RPCs estão liberadas somente para o papel authenticated;
--- implementar login Supabase no servidor antes de chamar essas funções.
+-- A autenticação é feita pelo Supabase Auth. Perfis são cadastrados manualmente
+-- em app_perfis, e as políticas limitam operadores aos próprios caixas.
