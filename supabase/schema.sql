@@ -136,21 +136,21 @@ create index if not exists idx_caixa_operador_data
 
 create or replace function public.usuario_admin()
 returns boolean language sql stable security definer set search_path = ''
-as $
+as $$
     select exists (
         select 1 from public.app_perfis p
         where p.user_id = auth.uid() and p.ativo and p.role = 'admin'
     );
-$;
+$$;
 
 create or replace function public.usuario_operador()
 returns boolean language sql stable security definer set search_path = ''
-as $
+as $$
     select exists (
         select 1 from public.app_perfis p
         where p.user_id = auth.uid() and p.ativo and p.role = 'operador'
     );
-$;
+$$;
 
 alter table public.app_perfis enable row level security;
 create policy "usuario le apenas o proprio perfil"
