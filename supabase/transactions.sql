@@ -13,7 +13,7 @@ returns void
 language plpgsql
 security definer
 set search_path = ''
-as $
+as $$
 declare
     v_fornecedor public.fornecedor%rowtype;
     v_novo_total numeric(12,2);
@@ -61,7 +61,7 @@ begin
            end
      where id = p_fornecedor_id;
 end;
-$;
+$$;
 
 create or replace function public.criar_fornecedor_com_pagamento_inicial(
     p_nome text,
@@ -75,7 +75,7 @@ returns bigint
 language plpgsql
 security definer
 set search_path = ''
-as $
+as $$
 declare
     v_fornecedor_id bigint;
 begin
@@ -120,7 +120,7 @@ begin
 
     return v_fornecedor_id;
 end;
-$;
+$$;
 
 create or replace function public.registrar_estorno_caixa_atomic(
     p_caixa_id bigint,
@@ -132,7 +132,7 @@ returns void
 language plpgsql
 security definer
 set search_path = ''
-as $
+as $$
 declare
     v_caixa public.caixa%rowtype;
     v_valor_original numeric(12,2);
@@ -187,7 +187,7 @@ begin
          (now() at time zone 'America/Sao_Paulo')::date,
          (now() at time zone 'America/Sao_Paulo')::time);
 end;
-$;
+$$;
 
 
 create or replace function public.registrar_devolucao_investidor_atomic(
@@ -199,7 +199,7 @@ returns void
 language plpgsql
 security definer
 set search_path = ''
-as $
+as $$
 declare
     v_investidor public.investidores%rowtype;
     v_novo_total numeric(12,2);
@@ -242,7 +242,7 @@ begin
            end
      where id = p_investidor_id;
 end;
-$;
+$$;
 
 revoke all on function public.registrar_devolucao_investidor_atomic(bigint,numeric,text) from public, anon;
 grant execute on function public.registrar_devolucao_investidor_atomic(bigint,numeric,text) to authenticated;
