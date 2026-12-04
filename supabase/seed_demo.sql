@@ -1,6 +1,6 @@
 -- Dados inteiramente fictícios para a demonstração do Sistema CIS.
 -- Execute uma única vez, depois de criar app_perfis e os usuários Auth.
--- O script seleciona automaticamente o primeiro perfil operador ativo.
+-- O script exige exatamente um perfil operador ativo para evitar associação ambígua.
 -- Este script deve ser executado pelo SQL Editor do Supabase (papel de proprietário).
 
 begin;
@@ -12,25 +12,29 @@ declare
     v_caixa_id bigint;
     v_fornecedor_id bigint;
     v_investidor_id bigint;
+    v_operadores_ativos integer;
 begin
+    select count(*)
+      into v_operadores_ativos
+      from public.app_perfis
+     where role = 'operador'
+       and ativo = true;
+
+    if v_operadores_ativos <> 1 then
+        raise exception 'Mantenha exatamente um perfil operador ativo antes de executar o seed demonstrativo';
+    end if;
+
     select user_id, nome
       into v_operador_id, v_operador_nome
       from public.app_perfis
      where role = 'operador'
-       and ativo = true
-     order by created_at
-     limit 1;
-
-    if v_operador_id is null then
-        raise exception 'Crie primeiro ao menos um perfil operador ativo';
-    end if;
+       and ativo = true;
 
     if exists (
         select 1 from public.caixa
-         where operador_id = v_operador_id
-           and data = current_date - 1
+         where observacoes = 'Registro fictício para demonstração do portfólio'
     ) then
-        raise exception 'Os dados de demonstração já parecem ter sido inseridos; não execute novamente';
+        raise exception 'O seed demonstrativo já foi aplicado; não execute novamente';
     end if;
 
     insert into public.caixa (
