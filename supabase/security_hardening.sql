@@ -39,6 +39,7 @@ using (
   )
 );
 
+-- Operador só insere estoque em caixa próprio ainda aberto.
 drop policy if exists "estoque do caixa insert" on public.estoque;
 create policy "estoque do caixa insert"
 on public.estoque for insert to authenticated
@@ -48,6 +49,7 @@ with check (
     select 1 from public.caixa c
     where c.id = estoque.caixa_id
       and c.operador_id = (select auth.uid())
+      and c.hora_fechamento is null
   )
 );
 
@@ -60,6 +62,7 @@ using (
     select 1 from public.caixa c
     where c.id = estoque.caixa_id
       and c.operador_id = (select auth.uid())
+      and c.hora_fechamento is null
   )
 )
 with check (
@@ -68,6 +71,7 @@ with check (
     select 1 from public.caixa c
     where c.id = estoque.caixa_id
       and c.operador_id = (select auth.uid())
+      and c.hora_fechamento is null
   )
 );
 
