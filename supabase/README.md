@@ -7,7 +7,8 @@ Este diretório prepara uma instalação demonstrativa nova, com dados inteirame
 1. Crie um projeto Supabase exclusivo para demonstração.
 2. Execute `schema.sql` no SQL Editor.
 3. Execute `transactions.sql` no SQL Editor.
-4. Em Authentication → Users, crie manualmente uma conta para o administrador e uma para cada operador.
+4. Execute `security_hardening.sql` no SQL Editor para otimizar as políticas RLS e restringir a função interna do trigger.
+5. Em Authentication → Users, crie manualmente uma conta para o administrador e uma para cada operador.
 5. Copie os UUIDs e cadastre os perfis em `public.app_perfis`, pelo SQL Editor:
 
 ```sql
@@ -20,9 +21,9 @@ values
 
 Substitua os UUIDs pelos IDs reais criados no Supabase Auth. Use uma conta individual por pessoa e nunca coloque senhas no repositório.
 
-6. Execute `VERIFY_SETUP.sql`. O script deve terminar sem exceção.
-7. Execute `seed_demo.sql` uma única vez para inserir registros fictícios.
-8. Siga o roteiro em `TEST_PLAN.md` usando duas sessões de operador e uma de administrador.
+7. Execute `VERIFY_SETUP.sql`. O script deve terminar sem exceção.
+8. Execute `seed_demo.sql` uma única vez para inserir registros fictícios.
+9. Siga o roteiro em `TEST_PLAN.md` usando duas sessões de operador e uma de administrador.
 
 ## Configuração do Streamlit
 
@@ -47,6 +48,7 @@ Não use a chave `service_role`. O aplicativo autentica cada pessoa pelo Supabas
 
 - `schema.sql`: tabelas, índices, RLS, papéis e trigger de proteção do caixa.
 - `transactions.sql`: RPCs financeiras atômicas.
+- `security_hardening.sql`: otimizações RLS e permissões da função de trigger.
 - `VERIFY_SETUP.sql`: verifica tabelas, RLS, RPCs e trigger.
 - `seed_demo.sql`: dados fictícios para preencher a demonstração (execute uma vez).
 - `TEST_PLAN.md`: roteiro manual de validação.
