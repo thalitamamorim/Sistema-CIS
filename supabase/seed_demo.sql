@@ -8,24 +8,26 @@ begin;
 do $$
 declare
     v_operador_id uuid;
+    v_operador_nome text;
     v_caixa_id bigint;
     v_fornecedor_id bigint;
     v_investidor_id bigint;
 begin
-    select user_id into v_operador_id
+    select user_id, nome
+      into v_operador_id, v_operador_nome
       from public.app_perfis
-     where nome = 'Operador Demonstração'
-       and role = 'operador'
+     where role = 'operador'
        and ativo = true
+     order by created_at
      limit 1;
 
     if v_operador_id is null then
-        raise exception 'Crie primeiro um perfil operador ativo chamado Operador Demonstração';
+        raise exception 'Crie primeiro ao menos um perfil operador ativo';
     end if;
 
     if exists (
         select 1 from public.caixa
-         where nome_funcionario = 'Operador Demonstração'
+         where operador_id = v_operador_id
            and data = current_date - 1
     ) then
         raise exception 'Os dados de demonstração já parecem ter sido inseridos; não execute novamente';
@@ -36,15 +38,15 @@ begin
         dinheiro, maquineta, conta_bancaria, retiradas, observacoes
     ) values (
         current_date - 1, time '10:00', time '18:00',
-        'Operador Demonstração', v_operador_id,
+        v_operador_nome, v_operador_id,
         400.00, 250.00, 120.00, 50.00,
         'Registro fictício para demonstração do portfólio'
     ) returning id into v_caixa_id;
 
     insert into public.estoque (data, produto, quantidade, responsavel, caixa_id)
     values
-        (current_date - 1, 'Produto demonstração A', 24, 'Operador Demonstração', v_caixa_id),
-        (current_date - 1, 'Produto demonstração B', 12, 'Operador Demonstração', v_caixa_id);
+        (current_date - 1, 'Produto demonstração A', 24, v_operador_nome, v_caixa_id),
+        (current_date - 1, 'Produto demonstração B', 12, v_operador_nome, v_caixa_id);
 
     insert into public.estornos_caixa (
         caixa_id, valor_estorno, tipo_lancamento, motivo, data_estorno, hora_estorno
