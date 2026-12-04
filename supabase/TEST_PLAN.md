@@ -30,6 +30,8 @@ Cadastre os três UUIDs em `app_perfis`, com papéis `admin` e `operador`. Não 
 | Operador A tenta abrir caixa com operador_id de B via API | RLS bloqueia |
 | Operador A fecha o próprio caixa aberto | Permitido |
 | Operador A tenta editar caixa já fechado | Trigger/RLS bloqueia |
+| Operador A insere estoque em caixa próprio aberto | Permitido |
+| Operador A tenta inserir estoque em caixa fechado ou de outro operador | RLS bloqueia |
 | Operador A acessa fornecedores, investidores ou estornos | RLS bloqueia |
 | Operador B faz login | Não vê caixas de A |
 | Administrador faz login | Vê caixas de A e B e áreas administrativas |
