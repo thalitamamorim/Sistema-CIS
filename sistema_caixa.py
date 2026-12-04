@@ -326,11 +326,17 @@ def aplicar_estornos_nos_caixas(caixas):
     if not caixas:
         return caixas
 
-    estornos = buscar_registros_paginados(
-        supabase.table('estornos_caixa').select(
-            'caixa_id, valor_estorno, tipo_lancamento'
+    # Operadores não têm permissão para consultar estornos; para a visão
+    # operacional de estoque, os valores originais do caixa são suficientes.
+    if st.session_state.get("auth_role") == "admin":
+        estornos = buscar_registros_paginados(
+            supabase.table('estornos_caixa').select(
+                'caixa_id, valor_estorno, tipo_lancamento'
+            )
         )
-    )
+    else:
+        estornos = []
+
     por_caixa = {}
     for estorno in estornos:
         totais = por_caixa.setdefault(
@@ -644,73 +650,80 @@ with abas_principais[0]:
                         st.rerun()
 
     else:  # Modo Editar Caixa Existente
-        st.subheader("✏️ Editar Caixa Existente")
-        nome_func_editar = st.text_input(
-            "👤 Seu nome para buscar caixas", key="nome_editar")
-
-        if nome_func_editar:
-            caixas_funcionaria = buscar_registros_paginados(
-                supabase.table('caixa').select('*')
-                .eq('nome_funcionario', nome_func_editar)
-                .order('data', desc=True).order('hora_abertura', desc=True)
+        if st.session_state.auth_role != "admin":
+            st.info(
+                "A edição de caixas existentes é exclusiva do administrador. "
+                "Para encerrar seu caixa, use a opção 'Abrir Novo Caixa' e o fluxo de fechamento."
             )
+        else:
+            st.subheader("✏️ Editar Caixa Existente")
+            nome_func_editar = st.text_input(
+                "👤 Seu nome para buscar caixas", key="nome_editar")
 
-            if caixas_funcionaria:
-                opcoes_caixas = [
-                    f"{c['data']} - {c['hora_abertura']} - R$ {c['dinheiro'] + c['maquineta']:.2f} {'(Fechado)' if c['hora_fechamento'] else '(Aberto)'}" for c in caixas_funcionaria]
-                caixa_editar = st.selectbox(
-                    "Selecione o caixa para editar", opcoes_caixas, key="select_editar_caixa_user")
+            if nome_func_editar:
+                caixas_funcionaria = buscar_registros_paginados(
+                    supabase.table('caixa').select('*')
+                    .eq('nome_funcionario', nome_func_editar)
+                    .order('data', desc=True).order('hora_abertura', desc=True)
+                )
 
-                idx = caixas_funcionaria[opcoes_caixas.index(
-                    caixa_editar)]['id']
-                caixa_dados = caixas_funcionaria[opcoes_caixas.index(
-                    caixa_editar)]
+                if caixas_funcionaria:
+                    opcoes_caixas = [
+                        f"{c['data']} - {c['hora_abertura']} - R$ {c['dinheiro'] + c['maquineta']:.2f} {'(Fechado)' if c['hora_fechamento'] else '(Aberto)'}" for c in caixas_funcionaria]
+                    caixa_editar = st.selectbox(
+                        "Selecione o caixa para editar", opcoes_caixas, key="select_editar_caixa_user")
 
-                st.write("---")
-                st.write("### 📝 Editar Valores do Caixa")
+                    idx = caixas_funcionaria[opcoes_caixas.index(
+                        caixa_editar)]['id']
+                    caixa_dados = caixas_funcionaria[opcoes_caixas.index(
+                        caixa_editar)]
 
-                col_edit1, col_edit2 = st.columns(2)
+                    st.write("---")
+                    st.write("### 📝 Editar Valores do Caixa")
 
-                with col_edit1:
-                    novo_dinheiro = st.number_input("💵 Valor em dinheiro", value=float(
-                        caixa_dados['dinheiro']), format="%.2f", key="edit_dinheiro_user")
-                    novo_maquineta = st.number_input("💳 Valor na maquineta", value=float(
-                        caixa_dados['maquineta']), format="%.2f", key="edit_maquineta_user")
-                    novas_retiradas = st.number_input("↗️ Retiradas do caixa", value=float(
-                        caixa_dados['retiradas'] or 0), format="%.2f", key="edit_retiradas_user")
+                    col_edit1, col_edit2 = st.columns(2)
 
-                with col_edit2:
-                    st.metric("💰 Total Atual", formatar_moeda(
-                        caixa_dados['dinheiro'] + caixa_dados['maquineta'] - (caixa_dados['retiradas'] or 0)))
-                    st.metric("💰 Total Novo", formatar_moeda(
-                        novo_dinheiro + novo_maquineta - novas_retiradas))
-                    st.metric("📆 Data", caixa_dados['data'])
-                    st.metric("⏰ Hora Abertura", caixa_dados['hora_abertura'])
-                    if caixa_dados['hora_fechamento']:
-                        st.metric("🔒 Hora Fechamento",
-                                  caixa_dados['hora_fechamento'])
+                    with col_edit1:
+                        novo_dinheiro = st.number_input("💵 Valor em dinheiro", value=float(
+                            caixa_dados['dinheiro']), format="%.2f", key="edit_dinheiro_user")
+                        novo_maquineta = st.number_input("💳 Valor na maquineta", value=float(
+                            caixa_dados['maquineta']), format="%.2f", key="edit_maquineta_user")
+                        novas_retiradas = st.number_input("↗️ Retiradas do caixa", value=float(
+                            caixa_dados['retiradas'] or 0), format="%.2f", key="edit_retiradas_user")
 
-                nova_observacao = st.text_area(
-                    "📝 Observações", value=caixa_dados['observacoes'] or "", key="edit_observacao_user")
+                    with col_edit2:
+                        st.metric("💰 Total Atual", formatar_moeda(
+                            caixa_dados['dinheiro'] + caixa_dados['maquineta'] - (caixa_dados['retiradas'] or 0)))
+                        st.metric("💰 Total Novo", formatar_moeda(
+                            novo_dinheiro + novo_maquineta - novas_retiradas))
+                        st.metric("📆 Data", caixa_dados['data'])
+                        st.metric("⏰ Hora Abertura", caixa_dados['hora_abertura'])
+                        if caixa_dados['hora_fechamento']:
+                            st.metric("🔒 Hora Fechamento",
+                                      caixa_dados['hora_fechamento'])
 
-                col_btn_edit, col_btn_cancel = st.columns(2)
-                with col_btn_edit:
-                    if st.button("💾 Salvar Alterações", type="primary", key="save_edit_caixa"):
-                        supabase.table('caixa').update({
-                            'dinheiro': novo_dinheiro,
-                            'maquineta': novo_maquineta,
-                            'retiradas': novas_retiradas,
-                            'observacoes': nova_observacao
-                        }).eq('id', idx).execute()
-                        st.success("✅ Caixa atualizado com sucesso!")
-                        time.sleep(1)
-                        st.rerun()
+                    nova_observacao = st.text_area(
+                        "📝 Observações", value=caixa_dados['observacoes'] or "", key="edit_observacao_user")
 
-                with col_btn_cancel:
-                    if st.button("❌ Cancelar Edição", key="cancel_edit_caixa"):
-                        st.rerun()
-            else:
-                st.info("ℹ️ Nenhum caixa encontrado para esta funcionária")
+                    col_btn_edit, col_btn_cancel = st.columns(2)
+                    with col_btn_edit:
+                        if st.button("💾 Salvar Alterações", type="primary", key="save_edit_caixa"):
+                            supabase.table('caixa').update({
+                                'dinheiro': novo_dinheiro,
+                                'maquineta': novo_maquineta,
+                                'retiradas': novas_retiradas,
+                                'observacoes': nova_observacao
+                            }).eq('id', idx).execute()
+                            st.success("✅ Caixa atualizado com sucesso!")
+                            time.sleep(1)
+                            st.rerun()
+
+                    with col_btn_cancel:
+                        if st.button("❌ Cancelar Edição", key="cancel_edit_caixa"):
+                            st.rerun()
+                else:
+                    st.info("ℹ️ Nenhum caixa encontrado para esta funcionária")
+
 
     st.divider()
     st.subheader("📦 Controle de Estoque")
