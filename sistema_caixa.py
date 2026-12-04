@@ -124,7 +124,8 @@ def executar_query(tabela, operacao="select", filtros={}, dados=None, id=None):
             query = supabase.table(tabela).select("*")
             for key, value in filtros.items():
                 query = query.eq(key, value)
-            return query.execute()
+            dados = buscar_registros_paginados(query)
+            return type("RespostaPaginada", (), {"data": dados})()
         elif operacao == "insert":
             return supabase.table(tabela).insert(dados).execute()
         elif operacao == "update":
