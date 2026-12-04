@@ -178,6 +178,61 @@ begin
 end;
 $$;
 
+
+create or replace function public.registrar_devolucao_investidor_atomic(
+    p_investidor_id bigint,
+    p_valor_devolucao numeric,
+    p_observacao text default null
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $
+declare
+    v_investidor public.investidores%rowtype;
+    v_novo_total numeric(12,2);
+begin
+    if p_valor_devolucao is null or p_valor_devolucao <= 0 then
+        raise exception 'O valor da devolução deve ser maior que zero';
+    end if;
+
+    select * into v_investidor
+      from public.investidores
+     where id = p_investidor_id
+     for update;
+
+    if not found then
+        raise exception 'Investidor não encontrado';
+    end if;
+
+    v_novo_total := coalesce(v_investidor.valor_devolvido, 0) + p_valor_devolucao;
+    if v_novo_total > v_investidor.valor_investido then
+        raise exception 'A devolução excede o saldo pendente';
+    end if;
+
+    insert into public.historico_devolucoes_investidor
+        (investidor_id, valor_devolucao, data_devolucao, observacao)
+    values
+        (p_investidor_id, p_valor_devolucao,
+         (now() at time zone 'America/Sao_Paulo')::date,
+         p_observacao);
+
+    update public.investidores
+       set valor_devolvido = v_novo_total,
+           devolvido = (v_novo_total = valor_investido),
+           data_devolucao = case
+               when v_novo_total = valor_investido
+               then (now() at time zone 'America/Sao_Paulo')::date
+               else null
+           end
+     where id = p_investidor_id;
+end;
+$;
+
+revoke all on function public.registrar_devolucao_investidor_atomic(bigint,numeric,text) from public, anon;
+grant execute on function public.registrar_devolucao_investidor_atomic(bigint,numeric,text) to authenticated;
+
 revoke all on function public.registrar_pagamento_fornecedor_atomic(bigint,numeric,text,text) from public, anon;
 revoke all on function public.criar_fornecedor_com_pagamento_inicial(text,numeric,text,numeric,text,text) from public, anon;
 revoke all on function public.registrar_estorno_caixa_atomic(bigint,numeric,text,text) from public, anon;
