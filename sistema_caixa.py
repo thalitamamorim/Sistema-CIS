@@ -218,7 +218,7 @@ def buscar_caixas_com_estoque():
                 caixa['total_itens'] = sum(item['quantidade'] for item in estoque)
                 caixas_com_estoque.append(caixa)
 
-        return caixas_com_estoque
+        return aplicar_estornos_nos_caixas(caixas_com_estoque)
     except Exception as e:
         st.error(f"Erro ao buscar caixas com estoque: {e}")
         return []
@@ -544,9 +544,10 @@ with abas_principais[0]:
                 st.info("ℹ️ Digite seu nome para verificar caixas abertos")
 
         with col2:
-            response = supabase.table('caixa').select(
-                '*').is_('hora_fechamento', None).execute()
-            caixas_abertos = response.data
+            caixas_abertos = buscar_registros_paginados(
+                supabase.table('caixa').select('*')
+                .is_('hora_fechamento', None)
+            )
 
             if caixas_abertos:
                 st.subheader("Caixas Abertos")
@@ -621,9 +622,12 @@ with abas_principais[0]:
 
                         # Vincular estoque ao caixa
                         data_hoje = obter_horario_brasilia().date().isoformat()
-                        response_estoque = supabase.table('estoque').select(
-                            '*').eq('data', data_hoje).eq('responsavel', nome_func).is_('caixa_id', None).execute()
-                        itens_nao_vinculados = response_estoque.data
+                        itens_nao_vinculados = buscar_registros_paginados(
+                            supabase.table('estoque').select('*')
+                            .eq('data', data_hoje)
+                            .eq('responsavel', nome_func)
+                            .is_('caixa_id', None)
+                        )
 
                         if itens_nao_vinculados:
                             for item in itens_nao_vinculados:
@@ -644,9 +648,11 @@ with abas_principais[0]:
             "👤 Seu nome para buscar caixas", key="nome_editar")
 
         if nome_func_editar:
-            response = supabase.table('caixa').select('*').eq('nome_funcionario', nome_func_editar).order(
-                'data', desc=True).order('hora_abertura', desc=True).execute()
-            caixas_funcionaria = response.data
+            caixas_funcionaria = buscar_registros_paginados(
+                supabase.table('caixa').select('*')
+                .eq('nome_funcionario', nome_func_editar)
+                .order('data', desc=True).order('hora_abertura', desc=True)
+            )
 
             if caixas_funcionaria:
                 opcoes_caixas = [
@@ -1966,9 +1972,11 @@ if st.session_state.auth_role == "admin":
 
     if st.sidebar.button("📋 Relatório Hoje", key="btn_report_today"):
         data_hoje = obter_horario_brasilia().date().isoformat()
-        response = supabase.table('caixa').select(
-            '*').eq('data', data_hoje).execute()
-        caixas_hoje = response.data
+        caixas_hoje = aplicar_estornos_nos_caixas(
+            buscar_registros_paginados(
+                supabase.table('caixa').select('*').eq('data', data_hoje)
+            )
+        )
 
         if caixas_hoje:
             total_hoje = sum(c['total_liquido'] for c in caixas_hoje)
