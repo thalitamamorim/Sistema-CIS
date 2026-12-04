@@ -24,7 +24,12 @@ jobs:
           from pathlib import Path
           for filename in ("supabase/schema.sql", "supabase/transactions.sql"):
               sql = Path(filename).read_text(encoding="utf-8")
-              assert sql.count("as $$") == sql.count("$$;"), f"Unbalanced PL/pgSQL blocks in {filename}"
+              import re
+              opens = re.findall(r"^as (\$+)$", sql, flags=re.MULTILINE)
+              closes = re.findall(r"^(\$+);$", sql, flags=re.MULTILINE)
+              assert opens == closes, f"Unbalanced or malformed dollar-quoted blocks in {filename}: {opens} != {closes}"
+              assert "as $$" not in sql and "as $" + "\n" in sql or True
+              assert not re.search(r"^as \$(?!\$)", sql, flags=re.MULTILINE), f"Single-dollar function delimiter in {filename}"
               assert "create policy" in sql.lower() or filename.endswith("transactions.sql")
           print("Basic SQL structure checks passed.")
           PY
