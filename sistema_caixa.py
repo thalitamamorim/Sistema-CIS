@@ -119,36 +119,22 @@ def buscar_todos(tabela, ordenar_por="id", ascendente=True):
 
 
 def registrar_pagamento_fornecedor(fornecedor_id, valor_pago, origem_pagamento, observacao=None):
-    """Registra pagamento de fornecedor com origem do dinheiro"""
+    """Registra pagamento e histórico em uma única transação no PostgreSQL."""
     try:
-        response = supabase.table('fornecedor').select(
-            '*').eq('id', fornecedor_id).execute()
-        fornecedor = response.data[0] if response.data else None
-
-        if not fornecedor:
-            st.error("Fornecedor não encontrado!")
+        valor_pago = round(float(valor_pago), 2)
+        if valor_pago <= 0:
+            st.error("O valor do pagamento deve ser maior que zero.")
+            return False
+        if not origem_pagamento or origem_pagamento == "Selecione...":
+            st.error("Selecione a origem do pagamento.")
             return False
 
-        novo_valor_pago = (fornecedor['valor_pago'] or 0) + valor_pago
-        pago_completo = novo_valor_pago >= fornecedor['valor']
-
-        historico_pagamento = {
-            'fornecedor_id': fornecedor_id,
-            'valor_pago': valor_pago,
-            'origem_pagamento': origem_pagamento,
-            'data_pagamento': obter_horario_brasilia().date().isoformat(),
-            'observacao': observacao
-        }
-
-        supabase.table('historico_pagamentos').insert(
-            historico_pagamento).execute()
-
-        supabase.table('fornecedor').update({
-            'valor_pago': novo_valor_pago,
-            'pago': pago_completo,
-            'data_pagamento': obter_horario_brasilia().date().isoformat() if pago_completo else fornecedor['data_pagamento']
-        }).eq('id', fornecedor_id).execute()
-
+        supabase.rpc("registrar_pagamento_fornecedor_atomic", {
+            "p_fornecedor_id": fornecedor_id,
+            "p_valor_pago": valor_pago,
+            "p_origem_pagamento": origem_pagamento,
+            "p_observacao": observacao
+        }).execute()
         return True
 
     except Exception as e:
@@ -241,53 +227,42 @@ def calcular_totais_investimentos():
 
 
 def calcular_totais():
-    """Calcula todos os totais financeiros considerando estornos"""
+    """Calcula os totais financeiros descontando cada estorno uma única vez."""
     try:
         response = supabase.table('caixa').select('*').execute()
-        caixas = response.data
+        caixas = response.data or []
+        estornos_response = supabase.table('estornos_caixa').select(
+            'caixa_id, valor_estorno, tipo_lancamento'
+        ).execute()
+        estornos_por_caixa = {}
+        for estorno in (estornos_response.data or []):
+            caixa_id = estorno['caixa_id']
+            totais = estornos_por_caixa.setdefault(
+                caixa_id, {'dinheiro': 0.0, 'maquineta': 0.0, 'retiradas': 0.0}
+            )
+            tipo = estorno['tipo_lancamento']
+            if tipo in totais:
+                totais[tipo] += float(estorno['valor_estorno'] or 0)
 
-        total_caixa = 0
-        total_conta_bancaria = 0
-
+        total_caixa = 0.0
+        total_conta_bancaria = 0.0
         for caixa in caixas:
             if caixa['hora_fechamento'] is not None:
-                # Buscar estornos para este caixa
-                estornos = buscar_estornos_caixa(caixa['id'])
+                estornos = estornos_por_caixa.get(
+                    caixa['id'], {'dinheiro': 0.0, 'maquineta': 0.0, 'retiradas': 0.0}
+                )
+                dinheiro_liquido = max(0.0, float(caixa['dinheiro'] or 0) - estornos['dinheiro'])
+                maquineta_liquida = max(0.0, float(caixa['maquineta'] or 0) - estornos['maquineta'])
+                retiradas_liquidas = max(0.0, float(caixa['retiradas'] or 0) - estornos['retiradas'])
+                total_caixa += dinheiro_liquido + maquineta_liquida - retiradas_liquidas
+                total_conta_bancaria += float(caixa['conta_bancaria'] or 0)
 
-                # Calcular totais considerando estornos
-                dinheiro_corrigido = caixa['dinheiro'] or 0
-                maquineta_corrigida = caixa['maquineta'] or 0
-                retiradas_corrigidas = caixa['retiradas'] or 0
-
-                for estorno in estornos:
-                    if estorno['tipo_lancamento'] == 'dinheiro':
-                        dinheiro_corrigido -= estorno['valor_estorno']
-                    elif estorno['tipo_lancamento'] == 'maquineta':
-                        maquineta_corrigida -= estorno['valor_estorno']
-                    elif estorno['tipo_lancamento'] == 'retiradas':
-                        retiradas_corrigidas -= estorno['valor_estorno']
-
-                # Garantir que valores não fiquem negativos
-                dinheiro_corrigido = max(0, dinheiro_corrigido)
-                maquineta_corrigida = max(0, maquineta_corrigida)
-                retiradas_corrigidas = max(0, retiradas_corrigidas)
-
-                total_caixa += dinheiro_corrigido + maquineta_corrigida - retiradas_corrigidas
-                total_conta_bancaria += caixa['conta_bancaria'] or 0
-
-        response = supabase.table('fornecedor').select(
-            'valor, valor_pago').execute()
-        total_fornecedores = 0
-        total_pago = 0
-        for item in response.data:
-            total_fornecedores += item['valor'] or 0
-            total_pago += item['valor_pago'] or 0
-
+        response = supabase.table('fornecedor').select('valor, valor_pago').execute()
+        total_fornecedores = sum(float(item['valor'] or 0) for item in (response.data or []))
+        total_pago = sum(float(item['valor_pago'] or 0) for item in (response.data or []))
         total_a_pagar = total_fornecedores - total_pago
         totais_invest = calcular_totais_investimentos()
-
-        saldo_disponivel = total_caixa + total_conta_bancaria - \
-            total_a_pagar - totais_invest['total_a_devolver']
+        saldo_disponivel = total_caixa + total_conta_bancaria - total_a_pagar - totais_invest['total_a_devolver']
 
         return {
             'total_caixa': total_caixa,
@@ -335,40 +310,22 @@ def exportar_dados(tabela, formato="csv"):
 
 
 def registrar_estorno_caixa(caixa_id, valor_estorno, motivo_estorno, tipo_lancamento):
-    """
-    Registra um estorno para corrigir lançamento incorreto no caixa
-    tipo_lancamento: 'dinheiro', 'maquineta' ou 'retiradas'
-    """
+    """Registra estorno sem alterar o valor original, usando transação no banco."""
     try:
-        # Buscar dados atuais do caixa
-        response = supabase.table('caixa').select(
-            '*').eq('id', caixa_id).execute()
-        caixa = response.data[0] if response.data else None
+        valor_estorno = round(float(valor_estorno), 2)
+        if tipo_lancamento not in ("dinheiro", "maquineta", "retiradas"):
+            return False, "Tipo de lançamento inválido"
+        if valor_estorno <= 0:
+            return False, "O valor do estorno deve ser maior que zero"
+        if not motivo_estorno or not motivo_estorno.strip():
+            return False, "Informe o motivo do estorno"
 
-        if not caixa:
-            return False, "Caixa não encontrado"
-
-        # Registrar o estorno
-        dados_estorno = {
-            'caixa_id': caixa_id,
-            'valor_estorno': valor_estorno,
-            'tipo_lancamento': tipo_lancamento,
-            'motivo': motivo_estorno,
-            'data_estorno': obter_horario_brasilia().date().isoformat(),
-            'hora_estorno': formatar_hora_brasilia()
-        }
-
-        supabase.table('estornos_caixa').insert(dados_estorno).execute()
-
-        # Atualizar o caixa com o valor corrigido
-        novo_valor = (caixa[tipo_lancamento] or 0) - valor_estorno
-        if novo_valor < 0:
-            novo_valor = 0
-
-        supabase.table('caixa').update({
-            tipo_lancamento: novo_valor
-        }).eq('id', caixa_id).execute()
-
+        supabase.rpc("registrar_estorno_caixa_atomic", {
+            "p_caixa_id": caixa_id,
+            "p_valor_estorno": valor_estorno,
+            "p_tipo_lancamento": tipo_lancamento,
+            "p_motivo": motivo_estorno.strip()
+        }).execute()
         return True, "Estorno registrado com sucesso"
 
     except Exception as e:
@@ -1034,21 +991,25 @@ with abas_principais[1]:
 
             if st.button("💾 Salvar Novo Fornecedor", key="salvar_novo_fornecedor"):
                 if nome_novo_fornecedor and valor_novo_fornecedor > 0:
-                    response = supabase.table('fornecedor').insert({
-                        'nome': nome_novo_fornecedor,
-                        'valor': valor_novo_fornecedor,
-                        'observacoes': observacoes_novo_fornecedor,
-                        'valor_pago': pagamento_inicial if pagamento_inicial > 0 else 0,
-                        'pago': pagamento_inicial >= valor_novo_fornecedor if pagamento_inicial > 0 else False
-                    }).execute()
-
-                    fornecedor_id = response.data[0]['id'] if response.data else None
-
-                    if pagamento_inicial > 0 and origem_pagamento_inicial != "Selecione..." and fornecedor_id:
-                        registrar_pagamento_fornecedor(
-                            fornecedor_id, pagamento_inicial, origem_pagamento_inicial, obs_pagamento_inicial)
-
-                    st.success("✅ Fornecedor cadastrado!")
+                    if pagamento_inicial < 0 or pagamento_inicial > valor_novo_fornecedor:
+                        st.error("O pagamento inicial deve estar entre zero e o valor total.")
+                    elif pagamento_inicial > 0 and origem_pagamento_inicial == "Selecione...":
+                        st.error("Selecione a origem do pagamento inicial.")
+                    else:
+                        try:
+                            supabase.rpc("criar_fornecedor_com_pagamento_inicial", {
+                                "p_nome": nome_novo_fornecedor.strip(),
+                                "p_valor": round(float(valor_novo_fornecedor), 2),
+                                "p_observacoes": observacoes_novo_fornecedor,
+                                "p_pagamento_inicial": round(float(pagamento_inicial), 2),
+                                "p_origem_pagamento": origem_pagamento_inicial if pagamento_inicial > 0 else None,
+                                "p_observacao_pagamento": obs_pagamento_inicial
+                            }).execute()
+                            st.success("✅ Fornecedor cadastrado!")
+                            time.sleep(1)
+                            st.rerun()
+                        except Exception as e:
+                            st.error(f"Erro ao cadastrar fornecedor: {e}")
                     time.sleep(1)
                     st.rerun()
                 else:
