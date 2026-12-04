@@ -1895,13 +1895,13 @@ with abas_principais[2]:
             with st.expander("👤 Área Administrativa"):
                 st.write("""
                 **🔹 ACESSO ADMIN:**
-                - As credenciais são definidas pelo responsável pela implantação
-                - Configure [admin].username e [admin].password em Streamlit Secrets
-                - Não compartilhe credenciais em código, tutoriais ou repositórios
+                - Cada pessoa entra com sua própria conta criada no Supabase Auth
+                - O papel `admin` ou `operador` é atribuído no perfil `app_perfis`
+                - Não configure senhas em Streamlit Secrets nem compartilhe credenciais
                 
                 **🔹 RELATÓRIOS COMPLETOS:**
                 1. Acesse a aba 'Admin'
-                2. Faça login com credenciais
+                2. Entre com a conta Supabase Auth que possui perfil `admin`
                 3. Navegue pelas abas de relatórios:
                    - 🏦 Bancário
                    - 🎯 Investimentos  
@@ -1944,7 +1944,7 @@ with abas_principais[2]:
             {"pergunta": "Digitei um valor errado no caixa, e agora?",
                 "resposta": "Use a opção 'Editar Caixa Existente' para corrigir. Selecione seu nome, escolha o caixa e ajuste os valores."},
             {"pergunta": "Registrei a quantidade errada no estoque?",
-                "resposta": "Acesse a seção de estoque com sua conta autenticada e ajuste as quantidades dos itens permitidos.")},
+                "resposta": "Acesse a seção de estoque com sua conta autenticada e ajuste as quantidades dos itens permitidos."},
             {"pergunta": "Posso editar caixas de outros dias?",
                 "resposta": "Sim, basta selecionar a data desejada no modo 'Editar Caixa Existente'."},
             {"pergunta": "Como visualizar relatórios completos?",
