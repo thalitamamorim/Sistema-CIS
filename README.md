@@ -33,7 +33,7 @@ Crie `.streamlit/secrets.toml` com a URL e a chave pública do seu projeto Supab
 ```toml
 [supabase]
 url = "https://SEU-PROJETO.supabase.co"
-key = "SUA_CHAVE_PUBLICA_ANON"
+key = "SUA_PUBLISHABLE_KEY"
 ```
 
 Execute `streamlit run sistema_caixa.py`.
@@ -45,7 +45,7 @@ Consulte [supabase/README.md](supabase/README.md). O schema e as RPCs desta bran
 - `admin`: acesso aos caixas e áreas administrativas.
 - `operador`: abre e fecha os próprios caixas e acessa o estoque vinculado aos próprios caixas.
 
-Use apenas a chave pública/anon no Streamlit Secrets. **Nunca** use a chave `service_role` no cliente, navegador, repositório ou variável pública. Não publique senhas ou tokens.
+Use uma chave Publishable (`sb_publishable_...`) ou, para compatibilidade, a chave pública legada `anon` no Streamlit Secrets. **Nunca** use a chave `service_role` no cliente, navegador, repositório ou variável pública. Não publique senhas ou tokens.
 
 ## Contexto para portfólio
 
