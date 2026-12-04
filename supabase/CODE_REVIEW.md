@@ -43,17 +43,17 @@ A aplicação usa `float` para valores monetários. Ponto flutuante binário pod
 
 **Correção:** usar `Decimal` no Python para cálculos monetários e `numeric(12,2)` no PostgreSQL; validar e quantizar entradas em duas casas decimais.
 
-### Devoluções de investidores sem histórico
+### Corrigido parcialmente — devoluções de investidores sem histórico
 
 A devolução atualiza somente os acumulados em `investidores`. Não há tabela de histórico de cada devolução, portanto não há trilha de auditoria por parcela.
 
-**Correção:** criar tabela `historico_devolucoes_investidor` e registrar cada devolução transacionalmente.
+**Implementado:** tabela `historico_devolucoes_investidor` e RPC transacional `registrar_devolucao_investidor_atomic`. Ainda precisa de teste integrado.
 
-### Exportação e consultas podem truncar dados
+### Corrigido parcialmente — exportação e consultas podem truncar dados
 
 As funções `exportar_dados` e diversas consultas usam `select('*')` sem paginação. A API pode limitar a quantidade retornada; exportações podem ficar incompletas em bases maiores. `buscar_caixas_com_estoque` também faz uma consulta de estoque por caixa (padrão N+1).
 
-**Correção:** implementar paginação explícita nas exportações e consolidar consultas de estoque para reduzir chamadas.
+**Implementado parcialmente:** helper de paginação e consolidação da consulta de estoque por caixa. Revisar todas as consultas e exportações restantes.
 
 ### Estoque é um histórico de lançamentos, não saldo consolidado
 
@@ -66,6 +66,14 @@ A tabela registra quantidades e responsáveis, mas o código não demonstra uma 
 A tela de suporte informa que o relatório de bug foi enviado, mas o código apenas mostra o resumo na interface; não há integração de envio/persistência visível.
 
 **Correção:** alterar a mensagem para indicar que o relatório foi apenas preparado, ou implementar um canal real de envio.
+
+## Pendências que continuam abertas
+
+1. Autenticação e autorização Supabase adequadas para operador e administrador.
+2. Corrigir os relatórios de caixa, fluxo e bancário para descontar estornos em todas as visualizações.
+3. Completar paginação de todas as consultas.
+4. Revisar operações de abertura/fechamento de caixa, movimentação bancária e estoque quanto a concorrência e atomicidade.
+5. Executar testes automatizados e integrados em Supabase de demonstração.
 
 ## Ordem recomendada de correção
 
