@@ -14,11 +14,12 @@ Cadastre os três UUIDs em `app_perfis`, com papéis `admin` e `operador`. Não 
 
 1. Execute `schema.sql`.
 2. Execute `transactions.sql`.
-3. Execute `VERIFY_SETUP.sql`; o bloco deve terminar sem exceção.
-4. Cadastre os perfis de teste.
-5. Execute `seed_demo.sql` uma única vez.
-6. Configure no Streamlit Secrets a URL e a chave pública/anon do projeto.
-7. Inicie a aplicação e teste cada conta em uma sessão/navegador separado.
+3. Execute `security_hardening.sql`.
+4. Execute `VERIFY_SETUP.sql`; o bloco deve terminar sem exceção.
+5. Cadastre os perfis de teste.
+6. Execute `seed_demo.sql` uma única vez.
+7. Configure no Streamlit Secrets a URL e a chave pública/anon do projeto.
+8. Inicie a aplicação e teste cada conta em uma sessão/navegador separado.
 
 ## Casos de teste
 
