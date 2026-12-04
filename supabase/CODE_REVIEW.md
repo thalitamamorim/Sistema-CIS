@@ -1,35 +1,55 @@
 # Revisão técnica do Sistema CIS
 
-Revisão estática do código na branch `feat/cis-demo-database-schema`. O GitHub Actions executa validações básicas de sintaxe Python e estrutura SQL; não é uma validação integrada do Supabase.
+Revisão estática do código na branch `feat/cis-demo-database-schema`, complementada por consultas ao projeto Supabase demonstrativo `cis-demo`. Esta revisão não equivale a um teste funcional completo nem libera o aplicativo para produção.
 
-## Implementado nesta branch
+## Implementado e verificado
 
 - Login pelo Supabase Auth com perfil ativo em `app_perfis`.
+- O cliente Supabase é criado por execução/sessão Streamlit e restaura a sessão com access token e refresh token; o perfil ativo é revalidado nas execuções autenticadas.
 - Papéis `admin` e `operador`, com RLS para limitar operadores aos próprios caixas e ao estoque vinculado.
-- Trigger para impedir que operadores alterem caixas fechados ou seus dados de identificação.
-- RPCs financeiras protegidas para administradores e transações atômicas para pagamentos, cadastro com pagamento inicial, estornos e devoluções.
-- Histórico individual de devoluções de investidores.
-- Estornos refletidos nos totais gerais, relatórios de caixa, fluxo, relatório bancário, relatório por caixa com estoque e resumo diário.
-- Paginação em exportações e em várias consultas/listagens.
-- Identidade do caixa vinculada ao usuário autenticado.
-- Remoção, nesta branch, de arquivos antigos de configuração Streamlit; exemplo de Secrets contém apenas campos vazios.
-- Documentação de instalação, dados fictícios e plano de testes.
+- Trigger para impedir que operadores alterem caixas fechados ou dados de identificação do caixa.
+- RPCs financeiras transacionais para pagamentos, cadastro com pagamento inicial, estornos e devoluções; cada RPC financeira valida internamente o perfil de administrador.
+- Funções `SECURITY DEFINER` usam `search_path = ''` e referências qualificadas.
+- No banco demo, foi consultado o privilégio efetivo: as quatro RPCs financeiras e os helpers de perfil não são executáveis por `anon` nem por `PUBLIC`; são executáveis por `authenticated`. A função de trigger não é executável diretamente por esses papéis.
+- RLS habilitado nas tabelas de negócio e em `app_perfis`.
+- Seed com dados inteiramente fictícios.
+- Validação estática do workflow GitHub Actions já passou anteriormente para compilação Python e estrutura SQL.
+- O projeto Supabase demonstrativo foi criado separadamente, os SQLs de schema, transações e hardening foram aplicados, os perfis demo foram cadastrados e o seed foi executado.
+- Testes de leitura simulando os papéis autenticados confirmaram o escopo esperado: operador vê seus registros operacionais, sem acesso às tabelas administrativas; admin vê os registros administrativos e o caixa demo.
 
-## Pendências antes da demonstração
+## Pontos de atenção encontrados nesta revisão
 
-1. Criar um projeto Supabase isolado, aplicar os SQLs e executar `VERIFY_SETUP.sql`.
-2. Criar contas Auth e perfis de administrador e operadores; executar `seed_demo.sql`.
-3. Executar os casos em `TEST_PLAN.md` com duas contas de operador e uma de administrador.
-4. Revisar as consultas que ainda usam `.execute()` direto, principalmente listagens curtas e consultas de busca.
-5. Substituir o uso de `float` por `Decimal` em todos os cálculos monetários.
-6. Revisar a semântica do estoque (lançamentos versus saldo, entradas, saídas e ajustes).
-7. Tratar com mensagens amigáveis as falhas de conexão e violações de restrições no fluxo de abertura/fechamento.
-8. Testar a aplicação Streamlit de ponta a ponta no ambiente demonstrativo.
+1. As funções financeiras `SECURITY DEFINER` são intencionalmente chamáveis por `authenticated`, pois a aplicação usa RPCs e cada função valida `usuario_admin()`. O Supabase Advisor sinaliza essas funções e os helpers de perfil; o alerta deve ser interpretado considerando esse desenho, não resolvido removendo permissões indiscriminadamente.
+2. A proteção contra senhas comprometidas do Supabase Auth continua desativada e deve ser habilitada nas configurações de Auth antes de uma demonstração com credenciais reutilizadas ou antes de qualquer uso real.
+3. Há vários tratamentos de exceção na aplicação que exibem o texto bruto da exceção ao usuário. Recomenda-se padronizar mensagens amigáveis e registrar detalhes técnicos sem expor informações internas.
+4. A aplicação ainda usa `float` em cálculos monetários. Para maior precisão financeira, substituir por `Decimal` e testar arredondamentos e totais antes de qualquer uso operacional.
+5. `executar_query` usa um dicionário mutável como valor padrão (`filtros={}`); trocar por `None` e inicializar o dicionário dentro da função é uma melhoria de qualidade.
+6. O seed seleciona o primeiro operador ativo por data de criação. Isso é determinístico na base demo atual, mas, em um ambiente com vários operadores, deve-se identificar explicitamente o perfil escolhido para evitar associação inesperada.
 
-## Limites
+## Estado do ambiente demonstrativo
+
+- Projeto Supabase: `cis-demo`, isolado do projeto antigo.
+- SQLs aplicados: `schema.sql`, `transactions.sql` e `security_hardening.sql`.
+- Usuários Auth e perfis demo: criados.
+- Seed: executado com dados fictícios.
+- RLS: habilitado e revisado por consultas de simulação de papéis.
+- Configuração dos Secrets do Streamlit: ainda depende da inserção manual da URL e da chave pública/anon no painel do app.
+- Teste de login real e fluxo completo no Streamlit: pendente.
+
+## Pendências antes de liberar a demonstração
+
+1. Configurar os Secrets do Streamlit com a URL e a chave pública/anon do projeto demo. Nunca usar `service_role` no app cliente nem compartilhar segredos no chat.
+2. Executar o plano em `TEST_PLAN.md` com duas contas de operador e uma de administrador, em sessões separadas.
+3. Testar login, logout, abertura/fechamento de caixa, estoque, pagamentos, estornos, devoluções, relatórios e exportações.
+4. Corrigir e testar a precisão monetária com `Decimal`.
+5. Padronizar mensagens de erro sem exibir detalhes internos.
+6. Habilitar a proteção contra senhas comprometidas e revisar novamente o Supabase Advisor.
+
+## Limites desta revisão
 
 - O esquema é uma reconstrução inferida do código, não uma cópia do banco original.
-- Nenhum SQL foi executado em um Supabase nesta revisão.
-- Nenhum teste integrado foi executado.
+- O CIS foi usado em contexto real por um caixa, mas esta versão reconstruída é demonstrativa; não deve ser descrita como implantação oficial de uma empresa.
+- Os registros atualmente carregados no ambiente demo são fictícios.
+- A revisão estática e os testes de RLS não substituem o teste funcional de ponta a ponta.
 - A aplicação publicada não foi alterada.
-- Todos os dados do seed são fictícios.
+- O Pull Request permanece aberto como draft; não foi mesclado.
