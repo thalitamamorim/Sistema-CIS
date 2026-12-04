@@ -3,7 +3,7 @@
 Revisão estática de `sistema_caixa.py` na branch `feat/cis-demo-database-schema`.
 Esta revisão não executa a aplicação nem altera os fluxos Python. Os pontos abaixo devem ser corrigidos e testados antes de conectar um banco de demonstração.
 
-## Achados prioritários
+## Status após as correções na branch\n\nAs correções de estornos, pagamento inicial e transações de fornecedores foram implementadas em `sistema_caixa.py` e `transactions.sql`. A restrição de caixa aberto duplicado foi adicionada ao `schema.sql`. Ainda dependem de aplicação e testes em um Supabase novo; não foram executadas nesta revisão. A autenticação Supabase e as permissões gerais da aplicação continuam pendentes.\n\n## Achados prioritários
 
 ### Crítico — autenticação administrativa somente na interface
 
@@ -11,19 +11,19 @@ O login compara usuário e senha com Streamlit Secrets e grava o resultado em `s
 
 **Correção:** manter operações privilegiadas no servidor, nunca expor `service_role`, validar a sessão/autorização em cada operação sensível e aplicar RLS/políticas mínimas. A chave `anon` também não deve ser tratada como autorização de administrador.
 
-### Alto — estorno descontado duas vezes
+### Corrigido no código — estorno descontado duas vezes
 
 Em `registrar_estorno_caixa`, o código insere uma linha em `estornos_caixa` e também reduz o campo correspondente em `caixa`. Em `calcular_totais`, o código lê o valor já reduzido e subtrai novamente os registros de estorno.
 
 **Correção recomendada:** escolher uma única fonte de verdade. Para preservar auditoria, manter o valor original do fechamento em `caixa` e calcular o líquido subtraindo os estornos uma única vez; calcular o saldo ainda disponível para novos estornos considerando os estornos anteriores. Idealmente, registrar o estorno e validar o limite em uma função SQL transacional.
 
-### Alto — pagamento inicial de fornecedor contabilizado em duplicidade
+### Corrigido no código — pagamento inicial de fornecedor contabilizado em duplicidade
 
 No cadastro de fornecedor, o insert já grava `valor_pago = pagamento_inicial`. Em seguida, quando há pagamento inicial e origem selecionada, o fluxo chama `registrar_pagamento_fornecedor`, que soma novamente o valor ao `valor_pago` e cria o histórico.
 
 **Correção:** gravar o fornecedor inicialmente com `valor_pago = 0` e registrar o pagamento uma única vez por operação transacional; ou criar fornecedor e histórico juntos em uma RPC SQL. Não manter as duas estratégias simultaneamente.
 
-### Alto — pagamento pode ficar parcialmente registrado
+### Corrigido na implementação SQL — pagamento pode ficar parcialmente registrado
 
 `registrar_pagamento_fornecedor` insere o histórico e depois atualiza o fornecedor em chamadas separadas. Se a segunda chamada falhar, o histórico e o saldo divergem. Também não há proteção contra duas atualizações concorrentes usando o mesmo saldo antigo.
 
@@ -31,7 +31,7 @@ No cadastro de fornecedor, o insert já grava `valor_pago = pagamento_inicial`. 
 
 ## Outros riscos funcionais
 
-### Caixa aberto duplicado
+### Restrição adicionada ao schema — caixa aberto duplicado
 
 A aplicação consulta se há caixa aberto para a pessoa/data e depois insere. Duas sessões simultâneas podem passar pela consulta e criar dois caixas abertos.
 
