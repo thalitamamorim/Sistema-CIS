@@ -1,34 +1,39 @@
 # Supabase — Sistema CIS
 
-Este diretório contém o esquema inicial do banco para uma **instalação demonstrativa nova**, com dados fictícios.
+Este diretório contém o esquema e as operações SQL para uma **instalação demonstrativa nova**, usando somente dados fictícios.
 
-## Arquivo
+## Arquivos
 
-- `schema.sql`: cria as seis tabelas identificadas no código atual: `caixa`, `estoque`, `fornecedor`, `historico_pagamentos`, `investidores` e `estornos_caixa`.
+- `schema.sql`: cria as seis tabelas e índices, incluindo a restrição contra dois caixas abertos para a mesma pessoa no mesmo dia.
+- `transactions.sql`: cria operações financeiras transacionais para pagamentos, cadastro com pagamento inicial e estornos.
 
-## Como aplicar
+## Ordem de aplicação
 
 1. Crie um projeto Supabase separado, destinado exclusivamente à demonstração.
-2. Abra o **SQL Editor** desse projeto novo.
-3. Revise o conteúdo de `schema.sql` e execute-o.
-4. Confira em **Table Editor** se as seis tabelas foram criadas.
-5. Não conecte ainda o aplicativo publicado a esse banco.
+2. No SQL Editor, revise e execute `schema.sql`.
+3. Em seguida, revise e execute `transactions.sql`.
+4. Confira as tabelas e funções criadas.
+5. **Não conecte ainda o aplicativo publicado.** O app atual usa uma chave configurada no Streamlit e não implementa autenticação Supabase.
 
-## Segurança — atenção
+## O que foi corrigido no código
 
-O script habilita Row Level Security (RLS) em todas as tabelas e não cria políticas de acesso. Isso é intencional: por padrão, o acesso via chave pública não deve ser liberado antes de existir uma estratégia de autenticação e autorização.
+- Estornos não alteram mais o valor original do fechamento. O total líquido desconta os registros de estorno uma única vez.
+- O limite de novos estornos considera o total já estornado.
+- Pagamentos de fornecedores passam a chamar RPCs transacionais que atualizam saldo e histórico no mesmo commit.
+- O cadastro de fornecedor com pagamento inicial passa a ser uma única operação, evitando somar o pagamento duas vezes.
+- As operações SQL validam valores e bloqueiam a linha do fornecedor/caixa durante a transação.
+- Foi removido um rerun extra após o cadastro de fornecedor.
 
-O aplicativo Streamlit atual faz operações de leitura e escrita diretamente usando o cliente Supabase. Portanto, **ele não ficará funcional apenas com a criação das tabelas**. Antes de conectar a aplicação, precisamos decidir e implementar uma estratégia segura para operações server-side, permissões e credenciais. Nunca coloque a chave `service_role` em código público, frontend, repositório ou logs.
+## Segurança — etapa obrigatória antes de executar
 
-## Revisões necessárias no aplicativo antes de uma demonstração
+As tabelas usam Row Level Security (RLS) sem políticas permissivas. As RPCs foram concedidas somente ao papel `authenticated`, e não a `anon`/ `public`.
 
-- **Estornos:** a função `registrar_estorno_caixa` reduz o valor na tabela `caixa` e também cria um registro em `estornos_caixa`. A função `calcular_totais` subtrai os estornos novamente. Definir uma única fonte de verdade para evitar dupla dedução.
-- **Pagamento inicial de fornecedor:** o fluxo cadastra `valor_pago` no fornecedor e depois pode chamar `registrar_pagamento_fornecedor`, que soma o mesmo pagamento novamente. Corrigir antes de testar esse caminho.
-- **Atomicidade:** o histórico de pagamento e a atualização do fornecedor são duas requisições separadas. Migrar para uma operação transacional no banco.
-- **Validação:** revisar limites de valores, estados de caixa e consistência entre `pago`, `valor` e `valor_pago`, e entre `devolvido`, `valor_investido` e `valor_devolvido`.
+O aplicativo atual ainda não autentica usuários no Supabase. Portanto, essas chamadas RPC não funcionarão até implementar uma estratégia de autenticação e autorização adequada. Não resolva isso liberando as funções para `anon` nem colocando a chave `service_role` em código público, frontend, repositório ou logs.
 
-## Limites desta versão
+O login administrativo que compara credenciais em Streamlit Secrets apenas controla a interface; ele não cria uma sessão autenticada no Supabase e não protege por si só as tabelas.
 
-O esquema foi inferido do uso das tabelas e campos no arquivo `sistema_caixa.py`. É uma primeira versão para revisão, não uma cópia garantida do banco excluído. Tipos, restrições e relacionamentos foram definidos para apoiar os fluxos identificados; podem exigir ajustes depois de testes funcionais.
+## Limites
 
-Nenhum dado antigo foi recuperado ou copiado. Use somente registros sintéticos na demonstração.
+- O esquema foi inferido do código disponível; não é uma cópia garantida do banco antigo.
+- A revisão foi estática. As funções SQL ainda precisam ser executadas e testadas em um projeto separado.
+- Não foram recuperados dados antigos. Use apenas dados sintéticos na demonstração.
