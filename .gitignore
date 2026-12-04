@@ -1,4 +1,15 @@
-*.db
-*.json
-.venv
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Secrets and environment files
+.env
+.env.*
 .streamlit/secrets.toml
+
+# Local data and editor files
+*.db
+.DS_Store
+.vscode/

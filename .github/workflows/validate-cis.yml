@@ -1,0 +1,41 @@
+name: Validate CIS demo
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [feat/cis-demo-database-schema]
+
+jobs:
+  static-validation:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Check Python syntax
+        run: python -m py_compile sistema_caixa.py
+      - name: Check SQL structure
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import re
+
+          for filename in (
+              "supabase/schema.sql",
+              "supabase/transactions.sql",
+              "supabase/VERIFY_SETUP.sql",
+              "supabase/seed_demo.sql",
+          ):
+              sql = Path(filename).read_text(encoding="utf-8")
+              assert sql.count("$$") % 2 == 0, f"Unbalanced dollar blocks in {filename}"
+              assert not re.search(r"^as \$(?!\$)", sql, flags=re.MULTILINE), f"Single-dollar delimiter in {filename}"
+              assert not re.search(r"^as \$\$\$$", sql, flags=re.MULTILINE), f"Triple-dollar delimiter in {filename}"
+              if filename.endswith("schema.sql"):
+                  assert "create policy" in sql.lower()
+
+          print("Basic Python and SQL structure checks passed.")
+          PY

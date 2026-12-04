@@ -1,67 +1,71 @@
-# 💰 Sistema CIS - Gestão Completa para Eventos
+# Sistema CIS — Gestão Financeira e Operacional para Eventos
 
-[![Python](https://img.shields.io/badge/Python-3.12+-blue.svg)](https://www.python.org/)
-[![Streamlit](https://img.shields.io/badge/Streamlit-1.28+-red.svg)](https://streamlit.io/)
-[![SQLite](https://img.shields.io/badge/SQLite-3.40+-green.svg)](https://sqlite.org/)
-[![License](https://img.shields.io/badge/Licença-MIT-yellow.svg)](LICENSE)
-[![Status](https://img.shields.io/badge/Status-Production%20Ready-brightgreen.svg)]()
-[![Code Style](https://img.shields.io/badge/Code%20Style-PEP8-black.svg)](https://pep8.org/)
+Projeto independente de uma aplicação web para apoiar rotinas financeiras e operacionais de eventos. Foi desenvolvido como proposta de solução e passou por testes durante o desenvolvimento; não foi implantado nem adotado por uma empresa.
 
-Sistema completo de gestão financeira e operacional para eventos, com controle de caixa, estoque, fornecedores e relatórios administrativos em tempo real.
+> **Estado:** demonstração funcional em ambiente isolado, com dados fictícios. Não apresentar como sistema em produção.
 
-![Dashboard Preview](https://via.placeholder.com/800x400/0088cc/ffffff?text=Sistema+CIS+-+Dashboard+Administrativo)
+## Funcionalidades
 
----
+- Abertura e fechamento de caixa.
+- Registro de valores, retiradas e estornos.
+- Controle de lançamentos de estoque.
+- Cadastro de fornecedores e histórico de pagamentos.
+- Registro de investimentos e devoluções.
+- Painéis, relatórios e exportação de dados.
 
-## ✨ Funcionalidades Principais
+## Tecnologias
 
-### 🏦 Gestão Financeira
-- **Controle de Caixa Multi-usuário**: Abertura/fechamento com horário registrado  
-- **Pagamentos Múltiplos**: Dinheiro, maquineta, PIX e controle de retiradas  
-- **Conciliação Bancária**: Registro e acompanhamento de transações  
+Python, Streamlit, Supabase, Pandas.
 
-### 📦 Controle de Estoque
-- **Gestão por Produto e Lote**: Controle individualizado com validade  
-- **Inventário em Tempo Real**: Movimentações atualizadas instantaneamente  
-- **Relatórios de Consumo**: Análise de vendas e perdas  
+## Executar localmente
 
-### 👥 Área Administrativa
-- **Dashboard Interativo**: Métricas financeiras em tempo real  
-- **Gestão de Fornecedores**: Contas a pagar com histórico de pagamentos  
-- **Controle de Acesso**: Multi-níveis de permissão por usuário  
+```bash
+git clone https://github.com/thalitamamorim/Sistema-CIS.git
+cd Sistema-CIS
+python -m venv .venv
+source .venv/bin/activate
+# Windows: .venv\\Scripts\\activate
+pip install -r requirements.txt
+```
 
-### 📊 Business Intelligence
-- **Relatórios Personalizáveis**: Exportação em PDF, Excel e CSV  
-- **Análise de Rentabilidade**: Margem de lucro por produto/evento  
-- **Projeções Financeiras**: Previsão de fluxo de caixa  
+Crie `.streamlit/secrets.toml` com a URL e a chave pública do seu projeto Supabase:
 
----
+```toml
+[supabase]
+url = "https://SEU-PROJETO.supabase.co"
+key = "SUA_PUBLISHABLE_KEY"
+```
 
-## 🛠️ Tecnologias Utilizadas
+Execute `streamlit run sistema_caixa.py`.
 
-| Tecnologia | Versão | Finalidade |
-|------------|---------|------------|
-| **Python** | 3.12+ | Lógica de negócio e backend |
-| **Streamlit** | 1.28+ | Interface web responsiva |
-| **SQLite** | 3.40+ | Banco de dados embarcado |
-| **Pandas** | 2.0+ | Análise e processamento de dados |
-| **Plotly** | 5.15+ | Gráficos interativos e dashboards |
+## Banco demonstrativo e perfis
 
----
+Consulte [supabase/README.md](supabase/README.md) e [supabase/TEST_PLAN.md](supabase/TEST_PLAN.md). A estrutura desta branch é uma reconstrução inferida do código, implantada em um projeto Supabase separado e preenchida com dados fictícios.
 
-## 📦 Estrutura do Projeto
+- `admin`: acesso aos caixas e áreas administrativas.
+- `operador`: abre e fecha os próprios caixas e acessa o estoque vinculado aos próprios caixas.
 
-```text
-Sistema-CIS/
-├── src/
-│   ├── sistema_caixa.py    # Aplicação principal
-│   ├── database/           # Gerenciamento do banco
-│   ├── utils/              # Funções utilitárias
-│   └── components/         # Componentes da interface
-├── docs/
-│   ├── images/             # Screenshots e assets
-│   ├── manual.md           # Manual do usuário
-│   └── api.md              # Documentação da API
-├── tests/                  # Testes automatizados
-├── requirements.txt        # Dependências do projeto
-└── README.md               # Este arquivo
+Use uma chave Publishable (`sb_publishable_...`) ou, para compatibilidade, a chave pública legada `anon` no Streamlit Secrets. **Nunca** use a chave `service_role` ou uma Secret Key no cliente, navegador, repositório ou variável pública. Não publique senhas ou tokens.
+
+## Estado da demonstração e segurança
+
+- Projeto Supabase separado do ambiente original; os registros existentes são fictícios.
+- RLS habilitado nas oito tabelas do schema público, com políticas por perfil e vínculo de propriedade.
+- Privilégios diretos revisados: `anon` sem acesso às tabelas; `authenticated` recebe somente os privilégios necessários ao fluxo atual do aplicativo.
+- Operações financeiras privilegiadas passam por RPCs que verificam o perfil administrador.
+- Login de administrador e operador, navegação de áreas por perfil e testes funcionais no aplicativo foram realizados; o responsável pela demonstração informou que os testes após a revisão de permissões foram concluídos sem problemas.
+- Validação estática de Python e estrutura SQL no GitHub Actions concluída com sucesso na execução registrada durante a revisão.
+
+### Limitações de segurança conhecidas
+
+- O Supabase Advisor sinaliza funções `SECURITY DEFINER` executáveis por `authenticated`. As RPCs financeiras verificam internamente o papel de administrador e os helpers são usados nas políticas RLS; ainda assim, essas funções merecem revisão arquitetural futura.
+- A proteção de senha comprometida/leaked-password protection não está disponível no plano Free utilizado.
+- Não foi possível ajustar os default privileges do papel interno `supabase_admin` por falta de permissão. Os grants das oito tabelas já existentes foram verificados, mas privilégios padrão para objetos futuros permanecem como pendência.
+- MFA obrigatório, CAPTCHA e políticas avançadas de sessão não foram impostos porque exigem configuração e testes adicionais para evitar bloquear os acessos da demonstração.
+- A aplicação ainda usa `float` em alguns cálculos monetários. Migrar para `Decimal` e realizar regressão financeira é obrigatório antes de qualquer uso financeiro real.
+
+Esta revisão não é uma certificação de segurança nem uma autorização para produção. Não conecte dados reais nem o ambiente original a esta reconstrução.
+
+## Contexto para portfólio
+
+Este é um projeto independente desenvolvido como estudo prático de Python, Streamlit, integração com banco de dados, regras de negócio e controle de acesso. Foi apresentado como proposta a um pequeno negócio, mas não houve implantação ou adoção pela empresa.

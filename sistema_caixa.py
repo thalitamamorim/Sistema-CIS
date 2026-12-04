@@ -6,6 +6,7 @@ import pandas as pd
 import re
 import time
 import io
+import logging
 
 # --- Configuração da página ---
 st.set_page_config(
@@ -17,13 +18,27 @@ st.set_page_config(
 # --- Conexão com Supabase ---
 
 
-@st.cache_resource
 def init_supabase():
-    supabase: Client = create_client(
+    """Cria um cliente isolado por sessão Streamlit."""
+    client: Client = create_client(
         st.secrets["supabase"]["url"],
         st.secrets["supabase"]["key"]
     )
-    return supabase
+    access_token = st.session_state.get("auth_access_token")
+    refresh_token = st.session_state.get("auth_refresh_token")
+    if access_token and refresh_token:
+        try:
+            client.auth.set_session(access_token, refresh_token)
+            sessao = client.auth.get_session()
+            if sessao and sessao.access_token:
+                st.session_state.auth_access_token = sessao.access_token
+                st.session_state.auth_refresh_token = sessao.refresh_token
+        except Exception:
+            st.session_state.pop("auth_access_token", None)
+            st.session_state.pop("auth_refresh_token", None)
+            st.session_state.pop("auth_user_id", None)
+            st.session_state.pop("auth_role", None)
+    return client
 
 
 supabase = init_supabase()
@@ -90,13 +105,29 @@ def entrada_monetaria(label, key, valor_minimo=0.0):
 # --- Funções de acesso ao Supabase ---
 
 
-def executar_query(tabela, operacao="select", filtros={}, dados=None, id=None):
+def buscar_registros_paginados(query, tamanho_pagina=1000):
+    """Recupera todos os registros de uma consulta usando paginação explícita."""
+    registros = []
+    inicio = 0
+    while True:
+        resposta = query.range(inicio, inicio + tamanho_pagina - 1).execute()
+        pagina = resposta.data or []
+        registros.extend(pagina)
+        if len(pagina) < tamanho_pagina:
+            break
+        inicio += tamanho_pagina
+    return registros
+
+
+def executar_query(tabela, operacao="select", filtros=None, dados=None, id=None):
+    filtros = filtros or {}
     try:
         if operacao == "select":
             query = supabase.table(tabela).select("*")
             for key, value in filtros.items():
                 query = query.eq(key, value)
-            return query.execute()
+            dados = buscar_registros_paginados(query)
+            return type("RespostaPaginada", (), {"data": dados})()
         elif operacao == "insert":
             return supabase.table(tabela).insert(dados).execute()
         elif operacao == "update":
@@ -104,66 +135,58 @@ def executar_query(tabela, operacao="select", filtros={}, dados=None, id=None):
         elif operacao == "delete":
             return supabase.table(tabela).delete().eq('id', id).execute()
     except Exception as e:
-        st.error(f"Erro no banco de dados: {e}")
+        logging.exception("Falha ao executar operação no banco de dados")
+        st.error("Não foi possível concluir a operação no banco de dados. Tente novamente.")
         return None
 
 
 def buscar_todos(tabela, ordenar_por="id", ascendente=True):
     try:
-        return supabase.table(tabela).select("*").order(ordenar_por, ascending=ascendente).execute()
+        return type("RespostaPaginada", (), {"data": buscar_registros_paginados(
+            supabase.table(tabela).select("*").order(ordenar_por, ascending=ascendente)
+        )})()
     except Exception as e:
-        st.error(f"Erro ao buscar dados: {e}")
+        logging.exception("Falha ao buscar dados")
+        st.error("Não foi possível carregar os dados. Tente novamente.")
         return None
 
 # --- FUNÇÕES DE RASTREAMENTO DE PAGAMENTOS ---
 
 
 def registrar_pagamento_fornecedor(fornecedor_id, valor_pago, origem_pagamento, observacao=None):
-    """Registra pagamento de fornecedor com origem do dinheiro"""
+    """Registra pagamento e histórico em uma única transação no PostgreSQL."""
     try:
-        response = supabase.table('fornecedor').select(
-            '*').eq('id', fornecedor_id).execute()
-        fornecedor = response.data[0] if response.data else None
-
-        if not fornecedor:
-            st.error("Fornecedor não encontrado!")
+        valor_pago = round(float(valor_pago), 2)
+        if valor_pago <= 0:
+            st.error("O valor do pagamento deve ser maior que zero.")
+            return False
+        if not origem_pagamento or origem_pagamento == "Selecione...":
+            st.error("Selecione a origem do pagamento.")
             return False
 
-        novo_valor_pago = (fornecedor['valor_pago'] or 0) + valor_pago
-        pago_completo = novo_valor_pago >= fornecedor['valor']
-
-        historico_pagamento = {
-            'fornecedor_id': fornecedor_id,
-            'valor_pago': valor_pago,
-            'origem_pagamento': origem_pagamento,
-            'data_pagamento': obter_horario_brasilia().date().isoformat(),
-            'observacao': observacao
-        }
-
-        supabase.table('historico_pagamentos').insert(
-            historico_pagamento).execute()
-
-        supabase.table('fornecedor').update({
-            'valor_pago': novo_valor_pago,
-            'pago': pago_completo,
-            'data_pagamento': obter_horario_brasilia().date().isoformat() if pago_completo else fornecedor['data_pagamento']
-        }).eq('id', fornecedor_id).execute()
-
+        supabase.rpc("registrar_pagamento_fornecedor_atomic", {
+            "p_fornecedor_id": fornecedor_id,
+            "p_valor_pago": valor_pago,
+            "p_origem_pagamento": origem_pagamento,
+            "p_observacao": observacao
+        }).execute()
         return True
 
     except Exception as e:
-        st.error(f"Erro ao registrar pagamento: {e}")
+        logging.exception("Falha ao registrar pagamento")
+        st.error("Não foi possível registrar o pagamento. Confira os dados e tente novamente.")
         return False
 
 
 def obter_historico_pagamentos(fornecedor_id):
     """Obtém histórico de pagamentos de um fornecedor"""
     try:
-        response = supabase.table('historico_pagamentos').select(
-            '*').eq('fornecedor_id', fornecedor_id).order('data_pagamento', desc=True).execute()
-        return response.data
+        query = supabase.table('historico_pagamentos').select(
+            '*').eq('fornecedor_id', fornecedor_id).order('data_pagamento', desc=True)
+        return buscar_registros_paginados(query)
     except Exception as e:
-        st.error(f"Erro ao buscar histórico: {e}")
+        logging.exception("Falha ao buscar histórico de pagamentos")
+        st.error("Não foi possível carregar o histórico. Tente novamente.")
         return []
 
 # --- FUNÇÕES DE ESTOQUE POR CAIXA ---
@@ -172,33 +195,41 @@ def obter_historico_pagamentos(fornecedor_id):
 def buscar_estoque_por_caixa(caixa_id):
     """Busca itens de estoque relacionados a um caixa específico"""
     try:
-        response = supabase.table('estoque').select(
-            '*').eq('caixa_id', caixa_id).execute()
-        return response.data
+        return buscar_registros_paginados(
+            supabase.table('estoque').select('*').eq('caixa_id', caixa_id)
+        )
     except Exception as e:
-        st.error(f"Erro ao buscar estoque do caixa: {e}")
+        logging.exception("Falha ao buscar estoque do caixa")
+        st.error("Não foi possível carregar o estoque deste caixa.")
         return []
 
 
 def buscar_caixas_com_estoque():
     """Busca caixas que têm estoque relacionado"""
     try:
-        response = supabase.table('caixa').select(
-            '*').not_.is_('hora_fechamento', None).order('data', desc=True).execute()
-        caixas = response.data
+        query_caixas = supabase.table('caixa').select(
+            '*').not_.is_('hora_fechamento', None).order('data', desc=True)
+        caixas = buscar_registros_paginados(query_caixas)
+        todos_itens = buscar_registros_paginados(
+            supabase.table('estoque').select('*')
+        )
+        estoque_por_caixa = {}
+        for item in todos_itens:
+            if item.get('caixa_id') is not None:
+                estoque_por_caixa.setdefault(item['caixa_id'], []).append(item)
 
         caixas_com_estoque = []
         for caixa in caixas:
-            estoque = buscar_estoque_por_caixa(caixa['id'])
+            estoque = estoque_por_caixa.get(caixa['id'], [])
             if estoque:
                 caixa['itens_estoque'] = estoque
-                caixa['total_itens'] = sum(item['quantidade']
-                                           for item in estoque)
+                caixa['total_itens'] = sum(item['quantidade'] for item in estoque)
                 caixas_com_estoque.append(caixa)
 
-        return caixas_com_estoque
+        return aplicar_estornos_nos_caixas(caixas_com_estoque)
     except Exception as e:
-        st.error(f"Erro ao buscar caixas com estoque: {e}")
+        logging.exception("Falha ao buscar caixas com estoque")
+        st.error("Não foi possível carregar os caixas com estoque.")
         return []
 
 
@@ -210,20 +241,21 @@ def obter_caixa_aberto_hoje(funcionaria_nome):
             'nome_funcionario', funcionaria_nome).is_('hora_fechamento', None).execute()
         return response.data[0] if response.data else None
     except Exception as e:
-        st.error(f"Erro ao buscar caixa aberto: {e}")
+        logging.exception("Falha ao buscar caixa aberto")
+        st.error("Não foi possível verificar o caixa aberto.")
         return None
 
 
 def calcular_totais_investimentos():
     """Calcula totais relacionados aos investimentos"""
     try:
-        response = supabase.table('investidores').select(
-            'valor_investido, valor_devolvido, devolvido').execute()
+        investidores = buscar_registros_paginados(supabase.table('investidores').select(
+            'valor_investido, valor_devolvido, devolvido'))
         total_investido = 0
         total_devolvido = 0
         total_a_devolver = 0
 
-        for item in response.data:
+        for item in investidores:
             total_investido += item['valor_investido'] or 0
             total_devolvido += item['valor_devolvido'] or 0
             if not item['devolvido']:
@@ -236,58 +268,48 @@ def calcular_totais_investimentos():
             'total_a_devolver': total_a_devolver
         }
     except Exception as e:
-        st.error(f"Erro ao calcular investimentos: {e}")
+        logging.exception("Falha ao calcular investimentos")
+        st.error("Não foi possível calcular os totais de investimentos.")
         return {'total_investido': 0, 'total_devolvido': 0, 'total_a_devolver': 0}
 
 
 def calcular_totais():
-    """Calcula todos os totais financeiros considerando estornos"""
+    """Calcula os totais financeiros descontando cada estorno uma única vez."""
     try:
-        response = supabase.table('caixa').select('*').execute()
-        caixas = response.data
+        caixas = buscar_registros_paginados(supabase.table('caixa').select('*'))
+        estornos = buscar_registros_paginados(supabase.table('estornos_caixa').select(
+            'caixa_id, valor_estorno, tipo_lancamento'
+        ))
+        estornos_por_caixa = {}
+        for estorno in estornos:
+            caixa_id = estorno['caixa_id']
+            totais = estornos_por_caixa.setdefault(
+                caixa_id, {'dinheiro': 0.0, 'maquineta': 0.0, 'retiradas': 0.0}
+            )
+            tipo = estorno['tipo_lancamento']
+            if tipo in totais:
+                totais[tipo] += float(estorno['valor_estorno'] or 0)
 
-        total_caixa = 0
-        total_conta_bancaria = 0
-
+        total_caixa = 0.0
+        total_conta_bancaria = 0.0
         for caixa in caixas:
             if caixa['hora_fechamento'] is not None:
-                # Buscar estornos para este caixa
-                estornos = buscar_estornos_caixa(caixa['id'])
+                estornos = estornos_por_caixa.get(
+                    caixa['id'], {'dinheiro': 0.0, 'maquineta': 0.0, 'retiradas': 0.0}
+                )
+                dinheiro_liquido = max(0.0, float(caixa['dinheiro'] or 0) - estornos['dinheiro'])
+                maquineta_liquida = max(0.0, float(caixa['maquineta'] or 0) - estornos['maquineta'])
+                retiradas_liquidas = max(0.0, float(caixa['retiradas'] or 0) - estornos['retiradas'])
+                total_caixa += dinheiro_liquido + maquineta_liquida - retiradas_liquidas
+                total_conta_bancaria += float(caixa['conta_bancaria'] or 0)
 
-                # Calcular totais considerando estornos
-                dinheiro_corrigido = caixa['dinheiro'] or 0
-                maquineta_corrigida = caixa['maquineta'] or 0
-                retiradas_corrigidas = caixa['retiradas'] or 0
-
-                for estorno in estornos:
-                    if estorno['tipo_lancamento'] == 'dinheiro':
-                        dinheiro_corrigido -= estorno['valor_estorno']
-                    elif estorno['tipo_lancamento'] == 'maquineta':
-                        maquineta_corrigida -= estorno['valor_estorno']
-                    elif estorno['tipo_lancamento'] == 'retiradas':
-                        retiradas_corrigidas -= estorno['valor_estorno']
-
-                # Garantir que valores não fiquem negativos
-                dinheiro_corrigido = max(0, dinheiro_corrigido)
-                maquineta_corrigida = max(0, maquineta_corrigida)
-                retiradas_corrigidas = max(0, retiradas_corrigidas)
-
-                total_caixa += dinheiro_corrigido + maquineta_corrigida - retiradas_corrigidas
-                total_conta_bancaria += caixa['conta_bancaria'] or 0
-
-        response = supabase.table('fornecedor').select(
-            'valor, valor_pago').execute()
-        total_fornecedores = 0
-        total_pago = 0
-        for item in response.data:
-            total_fornecedores += item['valor'] or 0
-            total_pago += item['valor_pago'] or 0
-
+        fornecedores = buscar_registros_paginados(
+            supabase.table('fornecedor').select('valor, valor_pago'))
+        total_fornecedores = sum(float(item['valor'] or 0) for item in fornecedores)
+        total_pago = sum(float(item['valor_pago'] or 0) for item in fornecedores)
         total_a_pagar = total_fornecedores - total_pago
         totais_invest = calcular_totais_investimentos()
-
-        saldo_disponivel = total_caixa + total_conta_bancaria - \
-            total_a_pagar - totais_invest['total_a_devolver']
+        saldo_disponivel = total_caixa + total_conta_bancaria - total_a_pagar - totais_invest['total_a_devolver']
 
         return {
             'total_caixa': total_caixa,
@@ -301,12 +323,61 @@ def calcular_totais():
             'total_a_devolver': totais_invest['total_a_devolver']
         }
     except Exception as e:
-        st.error(f"Erro ao calcular totais: {e}")
+        logging.exception("Falha ao calcular totais")
+        st.error("Não foi possível calcular os totais financeiros.")
         return {
             'total_caixa': 0, 'total_conta_bancaria': 0, 'total_fornecedores': 0,
             'total_pago': 0, 'total_a_pagar': 0, 'saldo_disponivel': 0,
             'total_investido': 0, 'total_devolvido': 0, 'total_a_devolver': 0
         }
+
+
+def aplicar_estornos_nos_caixas(caixas):
+    """Acrescenta valores líquidos por caixa sem alterar os valores originais."""
+    if not caixas:
+        return caixas
+
+    # Operadores não têm permissão para consultar estornos; para a visão
+    # operacional de estoque, os valores originais do caixa são suficientes.
+    if st.session_state.get("auth_role") == "admin":
+        estornos = buscar_registros_paginados(
+            supabase.table('estornos_caixa').select(
+                'caixa_id, valor_estorno, tipo_lancamento'
+            )
+        )
+    else:
+        estornos = []
+
+    por_caixa = {}
+    for estorno in estornos:
+        totais = por_caixa.setdefault(
+            estorno['caixa_id'],
+            {'dinheiro': 0.0, 'maquineta': 0.0, 'retiradas': 0.0}
+        )
+        tipo = estorno['tipo_lancamento']
+        if tipo in totais:
+            totais[tipo] += float(estorno['valor_estorno'] or 0)
+
+    for caixa in caixas:
+        abatimentos = por_caixa.get(
+            caixa['id'], {'dinheiro': 0.0, 'maquineta': 0.0, 'retiradas': 0.0}
+        )
+        caixa['dinheiro_liquido'] = max(
+            0.0, float(caixa.get('dinheiro') or 0) - abatimentos['dinheiro']
+        )
+        caixa['maquineta_liquida'] = max(
+            0.0, float(caixa.get('maquineta') or 0) - abatimentos['maquineta']
+        )
+        caixa['retiradas_liquidas'] = max(
+            0.0, float(caixa.get('retiradas') or 0) - abatimentos['retiradas']
+        )
+        caixa['total_liquido'] = (
+            caixa['dinheiro_liquido']
+            + caixa['maquineta_liquida']
+            - caixa['retiradas_liquidas']
+        )
+    return caixas
+
 
 # --- FUNÇÃO PARA EXPORTAR DADOS ---
 
@@ -314,11 +385,13 @@ def calcular_totais():
 def exportar_dados(tabela, formato="csv"):
     """Exporta dados para CSV ou Excel"""
     try:
-        response = supabase.table(tabela).select('*').execute()
-        if not response.data:
+        registros = buscar_registros_paginados(
+            supabase.table(tabela).select('*')
+        )
+        if not registros:
             return None
 
-        df = pd.DataFrame(response.data)
+        df = pd.DataFrame(registros)
 
         if formato == "csv":
             return df.to_csv(index=False, encoding='utf-8-sig')
@@ -328,51 +401,35 @@ def exportar_dados(tabela, formato="csv"):
                 df.to_excel(writer, index=False)
             return output.getvalue()
     except Exception as e:
-        st.error(f"Erro ao exportar dados: {e}")
+        logging.exception("Falha ao exportar dados")
+        st.error("Não foi possível exportar os dados. Tente novamente.")
         return None
 
 # --- FUNÇÕES DE ESTORNO ---
 
 
 def registrar_estorno_caixa(caixa_id, valor_estorno, motivo_estorno, tipo_lancamento):
-    """
-    Registra um estorno para corrigir lançamento incorreto no caixa
-    tipo_lancamento: 'dinheiro', 'maquineta' ou 'retiradas'
-    """
+    """Registra estorno sem alterar o valor original, usando transação no banco."""
     try:
-        # Buscar dados atuais do caixa
-        response = supabase.table('caixa').select(
-            '*').eq('id', caixa_id).execute()
-        caixa = response.data[0] if response.data else None
+        valor_estorno = round(float(valor_estorno), 2)
+        if tipo_lancamento not in ("dinheiro", "maquineta", "retiradas"):
+            return False, "Tipo de lançamento inválido"
+        if valor_estorno <= 0:
+            return False, "O valor do estorno deve ser maior que zero"
+        if not motivo_estorno or not motivo_estorno.strip():
+            return False, "Informe o motivo do estorno"
 
-        if not caixa:
-            return False, "Caixa não encontrado"
-
-        # Registrar o estorno
-        dados_estorno = {
-            'caixa_id': caixa_id,
-            'valor_estorno': valor_estorno,
-            'tipo_lancamento': tipo_lancamento,
-            'motivo': motivo_estorno,
-            'data_estorno': obter_horario_brasilia().date().isoformat(),
-            'hora_estorno': formatar_hora_brasilia()
-        }
-
-        supabase.table('estornos_caixa').insert(dados_estorno).execute()
-
-        # Atualizar o caixa com o valor corrigido
-        novo_valor = (caixa[tipo_lancamento] or 0) - valor_estorno
-        if novo_valor < 0:
-            novo_valor = 0
-
-        supabase.table('caixa').update({
-            tipo_lancamento: novo_valor
-        }).eq('id', caixa_id).execute()
-
+        supabase.rpc("registrar_estorno_caixa_atomic", {
+            "p_caixa_id": caixa_id,
+            "p_valor_estorno": valor_estorno,
+            "p_tipo_lancamento": tipo_lancamento,
+            "p_motivo": motivo_estorno.strip()
+        }).execute()
         return True, "Estorno registrado com sucesso"
 
     except Exception as e:
-        return False, f"Erro ao registrar estorno: {e}"
+        logging.exception("Falha ao registrar estorno")
+        return False, "Não foi possível registrar o estorno. Confira os dados e tente novamente."
 
 
 def buscar_estornos_caixa(caixa_id=None):
@@ -382,22 +439,81 @@ def buscar_estornos_caixa(caixa_id=None):
         if caixa_id:
             query = query.eq('caixa_id', caixa_id)
 
-        response = query.order('data_estorno', desc=True).order(
-            'hora_estorno', desc=True).execute()
-        return response.data
+        query = query.order('data_estorno', desc=True).order(
+            'hora_estorno', desc=True)
+        return buscar_registros_paginados(query)
     except Exception as e:
-        st.error(f"Erro ao buscar estornos: {e}")
+        logging.exception("Falha ao buscar estornos")
+        st.error("Não foi possível carregar os estornos.")
         return []
 
 
 # --- Interface ---
 st.title("💰 Sistema EventoCaixa")
 
-# Verificar login para área admin
-if "admin_logado" not in st.session_state:
-    st.session_state.admin_logado = False
-if "admin_usuario" not in st.session_state:
-    st.session_state.admin_usuario = ""
+# Autenticação obrigatória via Supabase Auth
+if not st.session_state.get("auth_access_token"):
+    st.subheader("🔐 Acesso ao Sistema")
+    with st.form("form_login_supabase"):
+        email_login = st.text_input("E-mail")
+        senha_login = st.text_input("Senha", type="password")
+        enviar_login = st.form_submit_button("Entrar", type="primary")
+    if enviar_login:
+        try:
+            resultado = supabase.auth.sign_in_with_password({
+                "email": email_login.strip(),
+                "password": senha_login
+            })
+            sessao = resultado.session
+            usuario = resultado.user
+            if not sessao or not usuario:
+                st.error("Não foi possível iniciar a sessão.")
+                st.stop()
+            st.session_state.auth_access_token = sessao.access_token
+            st.session_state.auth_refresh_token = sessao.refresh_token
+            st.session_state.auth_user_id = str(usuario.id)
+            perfil_resp = supabase.table("app_perfis").select(
+                "nome, role, ativo"
+            ).eq("user_id", str(usuario.id)).maybe_single().execute()
+            perfil = perfil_resp.data
+            if not perfil or not perfil.get("ativo"):
+                supabase.auth.sign_out()
+                for chave in ("auth_access_token", "auth_refresh_token", "auth_user_id"):
+                    st.session_state.pop(chave, None)
+                st.error("Usuário sem perfil ativo. Solicite acesso ao administrador.")
+                st.stop()
+            st.session_state.auth_role = perfil["role"]
+            st.session_state.auth_nome = perfil["nome"]
+            st.rerun()
+        except Exception:
+            st.error("E-mail ou senha inválidos, ou perfil ainda não configurado.")
+    st.stop()
+
+# Validar perfil em cada sessão autenticada
+try:
+    perfil_resp = supabase.table("app_perfis").select(
+        "nome, role, ativo"
+    ).eq("user_id", st.session_state.auth_user_id).maybe_single().execute()
+    perfil = perfil_resp.data
+    if not perfil or not perfil.get("ativo"):
+        raise RuntimeError("Perfil inativo ou removido.")
+    st.session_state.auth_role = perfil["role"]
+    st.session_state.auth_nome = perfil["nome"]
+except Exception:
+    st.error("Sessão inválida ou perfil desativado. Entre novamente.")
+    st.session_state.clear()
+    st.stop()
+
+if st.button("🚪 Sair", key="btn_logout_global"):
+    try:
+        supabase.auth.sign_out()
+    finally:
+        for chave in list(st.session_state.keys()):
+            if chave.startswith("auth_"):
+                st.session_state.pop(chave, None)
+    st.rerun()
+
+st.caption(f"Acesso: {st.session_state.auth_nome} · Perfil: {st.session_state.auth_role}")
 
 # Abas principais: Caixa, Admin e Suporte
 abas_principais = st.tabs(["📋 Caixa", "👤 Admin", "🆘 Suporte"])
@@ -413,8 +529,13 @@ with abas_principais[0]:
         col1, col2 = st.columns(2)
 
         with col1:
-            nome_func = st.text_input(
-                "👤 Nome da Funcionária", key="nome_funcionaria")
+            nome_func = st.session_state.auth_nome
+            st.text_input(
+                "👤 Usuário autenticado",
+                value=nome_func,
+                disabled=True,
+                key="nome_funcionaria_autenticada"
+            )
 
             if nome_func:
                 data_hoje = obter_horario_brasilia().date().isoformat()
@@ -429,6 +550,7 @@ with abas_principais[0]:
                             'data': data_hoje,
                             'hora_abertura': hora_abertura,
                             'nome_funcionario': nome_func,
+                            'operador_id': st.session_state.auth_user_id,
                             'dinheiro': 0.0,
                             'maquineta': 0.0,
                             'conta_bancaria': 0.0,
@@ -443,9 +565,10 @@ with abas_principais[0]:
                 st.info("ℹ️ Digite seu nome para verificar caixas abertos")
 
         with col2:
-            response = supabase.table('caixa').select(
-                '*').is_('hora_fechamento', None).execute()
-            caixas_abertos = response.data
+            caixas_abertos = buscar_registros_paginados(
+                supabase.table('caixa').select('*')
+                .is_('hora_fechamento', None)
+            )
 
             if caixas_abertos:
                 st.subheader("Caixas Abertos")
@@ -520,9 +643,12 @@ with abas_principais[0]:
 
                         # Vincular estoque ao caixa
                         data_hoje = obter_horario_brasilia().date().isoformat()
-                        response_estoque = supabase.table('estoque').select(
-                            '*').eq('data', data_hoje).eq('responsavel', nome_func).is_('caixa_id', None).execute()
-                        itens_nao_vinculados = response_estoque.data
+                        itens_nao_vinculados = buscar_registros_paginados(
+                            supabase.table('estoque').select('*')
+                            .eq('data', data_hoje)
+                            .eq('responsavel', nome_func)
+                            .is_('caixa_id', None)
+                        )
 
                         if itens_nao_vinculados:
                             for item in itens_nao_vinculados:
@@ -538,71 +664,80 @@ with abas_principais[0]:
                         st.rerun()
 
     else:  # Modo Editar Caixa Existente
-        st.subheader("✏️ Editar Caixa Existente")
-        nome_func_editar = st.text_input(
-            "👤 Seu nome para buscar caixas", key="nome_editar")
+        if st.session_state.auth_role != "admin":
+            st.info(
+                "A edição de caixas existentes é exclusiva do administrador. "
+                "Para encerrar seu caixa, use a opção 'Abrir Novo Caixa' e o fluxo de fechamento."
+            )
+        else:
+            st.subheader("✏️ Editar Caixa Existente")
+            nome_func_editar = st.text_input(
+                "👤 Seu nome para buscar caixas", key="nome_editar")
 
-        if nome_func_editar:
-            response = supabase.table('caixa').select('*').eq('nome_funcionario', nome_func_editar).order(
-                'data', desc=True).order('hora_abertura', desc=True).execute()
-            caixas_funcionaria = response.data
+            if nome_func_editar:
+                caixas_funcionaria = buscar_registros_paginados(
+                    supabase.table('caixa').select('*')
+                    .eq('nome_funcionario', nome_func_editar)
+                    .order('data', desc=True).order('hora_abertura', desc=True)
+                )
 
-            if caixas_funcionaria:
-                opcoes_caixas = [
-                    f"{c['data']} - {c['hora_abertura']} - R$ {c['dinheiro'] + c['maquineta']:.2f} {'(Fechado)' if c['hora_fechamento'] else '(Aberto)'}" for c in caixas_funcionaria]
-                caixa_editar = st.selectbox(
-                    "Selecione o caixa para editar", opcoes_caixas, key="select_editar_caixa_user")
+                if caixas_funcionaria:
+                    opcoes_caixas = [
+                        f"{c['data']} - {c['hora_abertura']} - R$ {c['dinheiro'] + c['maquineta']:.2f} {'(Fechado)' if c['hora_fechamento'] else '(Aberto)'}" for c in caixas_funcionaria]
+                    caixa_editar = st.selectbox(
+                        "Selecione o caixa para editar", opcoes_caixas, key="select_editar_caixa_user")
 
-                idx = caixas_funcionaria[opcoes_caixas.index(
-                    caixa_editar)]['id']
-                caixa_dados = caixas_funcionaria[opcoes_caixas.index(
-                    caixa_editar)]
+                    idx = caixas_funcionaria[opcoes_caixas.index(
+                        caixa_editar)]['id']
+                    caixa_dados = caixas_funcionaria[opcoes_caixas.index(
+                        caixa_editar)]
 
-                st.write("---")
-                st.write("### 📝 Editar Valores do Caixa")
+                    st.write("---")
+                    st.write("### 📝 Editar Valores do Caixa")
 
-                col_edit1, col_edit2 = st.columns(2)
+                    col_edit1, col_edit2 = st.columns(2)
 
-                with col_edit1:
-                    novo_dinheiro = st.number_input("💵 Valor em dinheiro", value=float(
-                        caixa_dados['dinheiro']), format="%.2f", key="edit_dinheiro_user")
-                    novo_maquineta = st.number_input("💳 Valor na maquineta", value=float(
-                        caixa_dados['maquineta']), format="%.2f", key="edit_maquineta_user")
-                    novas_retiradas = st.number_input("↗️ Retiradas do caixa", value=float(
-                        caixa_dados['retiradas'] or 0), format="%.2f", key="edit_retiradas_user")
+                    with col_edit1:
+                        novo_dinheiro = st.number_input("💵 Valor em dinheiro", value=float(
+                            caixa_dados['dinheiro']), format="%.2f", key="edit_dinheiro_user")
+                        novo_maquineta = st.number_input("💳 Valor na maquineta", value=float(
+                            caixa_dados['maquineta']), format="%.2f", key="edit_maquineta_user")
+                        novas_retiradas = st.number_input("↗️ Retiradas do caixa", value=float(
+                            caixa_dados['retiradas'] or 0), format="%.2f", key="edit_retiradas_user")
 
-                with col_edit2:
-                    st.metric("💰 Total Atual", formatar_moeda(
-                        caixa_dados['dinheiro'] + caixa_dados['maquineta'] - (caixa_dados['retiradas'] or 0)))
-                    st.metric("💰 Total Novo", formatar_moeda(
-                        novo_dinheiro + novo_maquineta - novas_retiradas))
-                    st.metric("📆 Data", caixa_dados['data'])
-                    st.metric("⏰ Hora Abertura", caixa_dados['hora_abertura'])
-                    if caixa_dados['hora_fechamento']:
-                        st.metric("🔒 Hora Fechamento",
-                                  caixa_dados['hora_fechamento'])
+                    with col_edit2:
+                        st.metric("💰 Total Atual", formatar_moeda(
+                            caixa_dados['dinheiro'] + caixa_dados['maquineta'] - (caixa_dados['retiradas'] or 0)))
+                        st.metric("💰 Total Novo", formatar_moeda(
+                            novo_dinheiro + novo_maquineta - novas_retiradas))
+                        st.metric("📆 Data", caixa_dados['data'])
+                        st.metric("⏰ Hora Abertura", caixa_dados['hora_abertura'])
+                        if caixa_dados['hora_fechamento']:
+                            st.metric("🔒 Hora Fechamento",
+                                      caixa_dados['hora_fechamento'])
 
-                nova_observacao = st.text_area(
-                    "📝 Observações", value=caixa_dados['observacoes'] or "", key="edit_observacao_user")
+                    nova_observacao = st.text_area(
+                        "📝 Observações", value=caixa_dados['observacoes'] or "", key="edit_observacao_user")
 
-                col_btn_edit, col_btn_cancel = st.columns(2)
-                with col_btn_edit:
-                    if st.button("💾 Salvar Alterações", type="primary", key="save_edit_caixa"):
-                        supabase.table('caixa').update({
-                            'dinheiro': novo_dinheiro,
-                            'maquineta': novo_maquineta,
-                            'retiradas': novas_retiradas,
-                            'observacoes': nova_observacao
-                        }).eq('id', idx).execute()
-                        st.success("✅ Caixa atualizado com sucesso!")
-                        time.sleep(1)
-                        st.rerun()
+                    col_btn_edit, col_btn_cancel = st.columns(2)
+                    with col_btn_edit:
+                        if st.button("💾 Salvar Alterações", type="primary", key="save_edit_caixa"):
+                            supabase.table('caixa').update({
+                                'dinheiro': novo_dinheiro,
+                                'maquineta': novo_maquineta,
+                                'retiradas': novas_retiradas,
+                                'observacoes': nova_observacao
+                            }).eq('id', idx).execute()
+                            st.success("✅ Caixa atualizado com sucesso!")
+                            time.sleep(1)
+                            st.rerun()
 
-                with col_btn_cancel:
-                    if st.button("❌ Cancelar Edição", key="cancel_edit_caixa"):
-                        st.rerun()
-            else:
-                st.info("ℹ️ Nenhum caixa encontrado para esta funcionária")
+                    with col_btn_cancel:
+                        if st.button("❌ Cancelar Edição", key="cancel_edit_caixa"):
+                            st.rerun()
+                else:
+                    st.info("ℹ️ Nenhum caixa encontrado para esta funcionária")
+
 
     st.divider()
     st.subheader("📦 Controle de Estoque")
@@ -617,38 +752,31 @@ with abas_principais[0]:
         if st.button("➕ Adicionar ao Estoque", key="add_estoque"):
             if produto and quantidade > 0:
                 data_hoje = obter_horario_brasilia().date().isoformat()
-                responsavel = nome_func if 'nome_func' in locals(
-                ) and nome_func else nome_func_editar if 'nome_func_editar' in locals() and nome_func_editar else "Não informado"
-
-                # Buscar caixa aberto para vincular
+                responsavel = st.session_state.auth_nome
                 caixa_aberto = obter_caixa_aberto_hoje(responsavel)
 
-                dados_estoque = {
-                    'data': data_hoje,
-                    'produto': produto,
-                    'quantidade': quantidade,
-                    'responsavel': responsavel
-                }
-
-                # Vincular ao caixa se existir
-                if caixa_aberto:
-                    dados_estoque['caixa_id'] = caixa_aberto['id']
-                    mensagem = f"✅ {quantidade} unidades de {produto} adicionadas ao estoque (vinculado ao caixa)!"
+                if not caixa_aberto:
+                    st.error("Abra seu caixa antes de registrar itens no estoque.")
                 else:
-                    mensagem = f"✅ {quantidade} unidades de {produto} adicionadas ao estoque!"
-
-                supabase.table('estoque').insert(dados_estoque).execute()
-                st.success(mensagem)
-                time.sleep(1)
-                st.rerun()
+                    dados_estoque = {
+                        'data': data_hoje,
+                        'produto': produto.strip(),
+                        'quantidade': quantidade,
+                        'responsavel': responsavel,
+                        'caixa_id': caixa_aberto['id']
+                    }
+                    supabase.table('estoque').insert(dados_estoque).execute()
+                    st.success(
+                        f"✅ {quantidade} unidades de {produto} adicionadas ao estoque!")
+                    time.sleep(1)
+                    st.rerun()
             else:
                 st.error("❌ Preencha todos os campos")
 
     with col6:
         st.info("📊 Estoque Atual")
-        response = supabase.table('estoque').select(
-            'produto, quantidade').execute()
-        estoque_atual = response.data
+        estoque_atual = buscar_registros_paginados(supabase.table('estoque').select(
+            'produto, quantidade'))
 
         if estoque_atual:
             df_estoque = pd.DataFrame(estoque_atual)
@@ -667,9 +795,21 @@ with abas_principais[0]:
         "👤 Seu nome para buscar itens do estoque", key="nome_estoque_edit")
 
     if nome_resp_estoque:
-        response = supabase.table('estoque').select(
-            '*').eq('responsavel', nome_resp_estoque).order('data', desc=True).execute()
-        itens_estoque = response.data
+        itens_estoque = buscar_registros_paginados(
+            supabase.table('estoque').select('*')
+            .eq('responsavel', nome_resp_estoque).order('data', desc=True)
+        )
+        caixas_abertos_ids = set()
+        if st.session_state.auth_role == "admin":
+            caixas_abertos_ids = {item.get('caixa_id') for item in itens_estoque}
+        else:
+            caixas_abertos_ids = {
+                caixa['id'] for caixa in buscar_registros_paginados(
+                    supabase.table('caixa').select('id')
+                    .eq('operador_id', st.session_state.auth_user_id)
+                    .is_('hora_fechamento', None)
+                )
+            }
 
         if itens_estoque:
             for item in itens_estoque:
@@ -683,60 +823,38 @@ with abas_principais[0]:
                     with col_item2:
                         st.write("")
                         st.write("")
-                        if st.button("💾 Atualizar", key=f"update_estoque_{item['id']}"):
-                            supabase.table('estoque').update(
-                                {'quantidade': nova_qtd}).eq('id', item['id']).execute()
-                            st.success("✅ Quantidade atualizada!")
-                            time.sleep(1)
-                            st.rerun()
+                        pode_editar_item = (
+                            st.session_state.auth_role == "admin"
+                            or item.get('caixa_id') in caixas_abertos_ids
+                        )
+                        if pode_editar_item:
+                            if st.button("💾 Atualizar", key=f"update_estoque_{item['id']}"):
+                                supabase.table('estoque').update(
+                                    {'quantidade': nova_qtd}).eq('id', item['id']).execute()
+                                st.success("✅ Quantidade atualizada!")
+                                time.sleep(1)
+                                st.rerun()
+                        else:
+                            st.caption("Caixa fechado: item somente para consulta.")
 
-            if st.button("🗑️ Limpar Todos os Itens", type="secondary", key="clear_all_estoque"):
-                for item in itens_estoque:
-                    supabase.table('estoque').delete().eq(
-                        'id', item['id']).execute()
-                st.success("✅ Todos os itens do estoque foram removidos!")
-                time.sleep(1)
-                st.rerun()
+            if st.session_state.auth_role == "admin":
+                if st.button("🗑️ Limpar Todos os Itens", type="secondary", key="clear_all_estoque"):
+                    for item in itens_estoque:
+                        supabase.table('estoque').delete().eq(
+                            'id', item['id']).execute()
+                    st.success("✅ Todos os itens do estoque foram removidos!")
+                    time.sleep(1)
+                    st.rerun()
         else:
             st.info("ℹ️ Nenhum item encontrado para esta responsável")
 
 # --- ABA ADMIN ---
 with abas_principais[1]:
-    st.header("👤 Área Administrativa")
-
-    if not st.session_state.admin_logado:
-        st.subheader("🔐 Login Administrativo")
-
-        col_login1, col_login2 = st.columns(2)
-
-        with col_login1:
-            usuario = st.text_input("Usuário", key="admin_usuario_input")
-            senha = st.text_input("Senha", type="password",
-                                  key="admin_senha_input")
-
-            if st.button("Entrar", key="btn_login"):
-                if usuario == "admin" and senha == "evento123":
-                    st.session_state.admin_logado = True
-                    st.session_state.admin_usuario = usuario
-                    st.rerun()
-                else:
-                    st.error("Credenciais inválidas!")
-
-        with col_login2:
-            st.info("""
-            **Insira suas credenciais administrativas.**
-            ⚠️ Em caso de esquecimento, contactar o suporte.
-            """)
-
+    if st.session_state.auth_role != "admin":
+        st.warning("Esta área é exclusiva para administradores.")
     else:
-        st.success(f"👋 Bem-vindo(a), {st.session_state.admin_usuario}!")
+        st.header("👤 Área Administrativa")
 
-        if st.button("🚪 Sair", key="btn_logout"):
-            st.session_state.admin_logado = False
-            st.session_state.admin_usuario = ""
-            st.rerun()
-
-        st.divider()
         st.subheader("📊 Dashboard Financeiro")
         totais = calcular_totais()
 
@@ -777,9 +895,10 @@ with abas_principais[1]:
             data_selecionada = st.date_input(
                 "Selecione a data:", datetime.now().date(), key="data_conta_bancaria")
 
-            response = supabase.table('caixa').select(
-                '*').eq('data', data_selecionada.isoformat()).execute()
-            caixas_do_dia = response.data
+            caixas_do_dia = buscar_registros_paginados(
+                supabase.table('caixa').select('*')
+                .eq('data', data_selecionada.isoformat())
+            )
 
             if caixas_do_dia:
                 st.write(f"**Caixas encontrados para {data_selecionada}:**")
@@ -823,9 +942,10 @@ with abas_principais[1]:
 
             with col_inv1:
                 st.write("### 👥 Investidores")
-                response = supabase.table('investidores').select(
-                    'nome, valor_investido, valor_devolvido').execute()
-                investidores_data = response.data
+                investidores_data = buscar_registros_paginados(
+                    supabase.table('investidores').select(
+                        'nome, valor_investido, valor_devolvido')
+                )
 
                 if investidores_data:
                     df_investidores = pd.DataFrame(investidores_data)
@@ -850,9 +970,10 @@ with abas_principais[1]:
                             st.metric("⏳ Restante", formatar_moeda(restante))
 
                     st.divider()
-                    response = supabase.table('investidores').select(
-                        '*').order('nome').order('id').execute()
-                    investidores = response.data
+                    investidores = buscar_registros_paginados(
+                        supabase.table('investidores').select(
+                            '*').order('nome').order('id')
+                    )
 
                     st.write("**📋 Investimentos Individuais:**")
                     for inv in investidores:
@@ -877,16 +998,17 @@ with abas_principais[1]:
                                     valor_restante), value=float(valor_restante), format="%.2f", key=f"devolucao_{inv['id']}")
 
                                 if st.button("💵 Registrar Devolução", key=f"devolver_{inv['id']}"):
-                                    novo_valor_devolvido = inv['valor_devolvido'] + \
-                                        valor_devolucao
-                                    devolvido_completo = novo_valor_devolvido >= inv['valor_investido']
-                                    supabase.table('investidores').update({
-                                        'valor_devolvido': novo_valor_devolvido,
-                                        'devolvido': devolvido_completo,
-                                        'data_devolucao': obter_horario_brasilia().date().isoformat() if devolvido_completo else None
-                                    }).eq('id', inv['id']).execute()
-                                    st.success(
-                                        f"✅ Devolução de {formatar_moeda(valor_devolucao)} registrada!")
+                                    try:
+                                        supabase.rpc("registrar_devolucao_investidor_atomic", {
+                                            "p_investidor_id": inv['id'],
+                                            "p_valor_devolucao": round(float(valor_devolucao), 2),
+                                            "p_observacao": None
+                                        }).execute()
+                                        st.success(
+                                            f"✅ Devolução de {formatar_moeda(valor_devolucao)} registrada!")
+                                    except Exception as e:
+                                        logging.exception("Falha ao registrar devolução")
+                                        st.error("Não foi possível registrar a devolução. Confira o saldo e tente novamente.")
                                     time.sleep(1)
                                     st.rerun()
                 else:
@@ -916,9 +1038,10 @@ with abas_principais[1]:
         # --- ABA FORNECEDORES ---
         with abas_admin[2]:
             st.subheader("📋 Contas a Pagar")
-            response = supabase.table('fornecedor').select(
-                '*').order('pago').order('nome').execute()
-            fornecedores = response.data
+            fornecedores = buscar_registros_paginados(
+                supabase.table('fornecedor').select(
+                    '*').order('pago').order('nome')
+            )
 
             if fornecedores:
                 fornecedores_pagos = [f for f in fornecedores if f['pago']]
@@ -1024,23 +1147,26 @@ with abas_principais[1]:
 
             if st.button("💾 Salvar Novo Fornecedor", key="salvar_novo_fornecedor"):
                 if nome_novo_fornecedor and valor_novo_fornecedor > 0:
-                    response = supabase.table('fornecedor').insert({
-                        'nome': nome_novo_fornecedor,
-                        'valor': valor_novo_fornecedor,
-                        'observacoes': observacoes_novo_fornecedor,
-                        'valor_pago': pagamento_inicial if pagamento_inicial > 0 else 0,
-                        'pago': pagamento_inicial >= valor_novo_fornecedor if pagamento_inicial > 0 else False
-                    }).execute()
-
-                    fornecedor_id = response.data[0]['id'] if response.data else None
-
-                    if pagamento_inicial > 0 and origem_pagamento_inicial != "Selecione..." and fornecedor_id:
-                        registrar_pagamento_fornecedor(
-                            fornecedor_id, pagamento_inicial, origem_pagamento_inicial, obs_pagamento_inicial)
-
-                    st.success("✅ Fornecedor cadastrado!")
-                    time.sleep(1)
-                    st.rerun()
+                    if pagamento_inicial < 0 or pagamento_inicial > valor_novo_fornecedor:
+                        st.error("O pagamento inicial deve estar entre zero e o valor total.")
+                    elif pagamento_inicial > 0 and origem_pagamento_inicial == "Selecione...":
+                        st.error("Selecione a origem do pagamento inicial.")
+                    else:
+                        try:
+                            supabase.rpc("criar_fornecedor_com_pagamento_inicial", {
+                                "p_nome": nome_novo_fornecedor.strip(),
+                                "p_valor": round(float(valor_novo_fornecedor), 2),
+                                "p_observacoes": observacoes_novo_fornecedor,
+                                "p_pagamento_inicial": round(float(pagamento_inicial), 2),
+                                "p_origem_pagamento": origem_pagamento_inicial if pagamento_inicial > 0 else None,
+                                "p_observacao_pagamento": obs_pagamento_inicial
+                            }).execute()
+                            st.success("✅ Fornecedor cadastrado!")
+                            time.sleep(1)
+                            st.rerun()
+                        except Exception as e:
+                            logging.exception("Falha ao cadastrar fornecedor")
+                            st.error("Não foi possível cadastrar o fornecedor. Confira os dados e tente novamente.")
                 else:
                     st.error("❌ Preencha os campos obrigatórios")
         # --- ABA RELATÓRIOS ---
@@ -1061,22 +1187,31 @@ with abas_principais[1]:
                         "Data fim:", datetime.now().date(), key="data_fim_caixa")
 
                 if st.button("📈 Gerar Relatório de Caixa", key="btn_relatorio_caixa"):
-                    response = supabase.table('caixa').select('*').gte('data', data_inicio.isoformat()).lte(
-                        'data', data_fim.isoformat()).order('data', desc=True).execute()
-                    caixas = response.data
+                    caixas = aplicar_estornos_nos_caixas(
+                        buscar_registros_paginados(
+                            supabase.table('caixa').select('*')
+                            .gte('data', data_inicio.isoformat())
+                            .lte('data', data_fim.isoformat())
+                            .order('data', desc=True)
+                        )
+                    )
 
                     if caixas:
                         df_caixa = pd.DataFrame(caixas)
-                        df_caixa["Total"] = df_caixa["dinheiro"] + \
-                            df_caixa["maquineta"] - df_caixa["retiradas"]
+                        df_caixa["Total"] = df_caixa["total_liquido"]
+                        df_caixa["Total numérico"] = df_caixa["Total"]
                         df_caixa["Total Geral"] = df_caixa["Total"] + \
                             df_caixa["conta_bancaria"]
 
-                        for col in ['dinheiro', 'maquineta', 'retiradas', 'conta_bancaria', 'Total', 'Total Geral']:
+                        df_caixa["Dinheiro líquido"] = df_caixa["dinheiro_liquido"].apply(formatar_moeda)
+                        df_caixa["Maquineta líquida"] = df_caixa["maquineta_liquida"].apply(formatar_moeda)
+                        df_caixa["Retiradas líquidas"] = df_caixa["retiradas_liquidas"].apply(formatar_moeda)
+                        for col in ['conta_bancaria', 'Total', 'Total Geral']:
                             df_caixa[col] = df_caixa[col].apply(formatar_moeda)
 
-                        st.dataframe(df_caixa[['data', 'nome_funcionario', 'hora_abertura', 'hora_fechamento', 'dinheiro', 'maquineta',
-                                     'retiradas', 'conta_bancaria', 'Total', 'Total Geral']], use_container_width=True, height=400)
+                        st.dataframe(df_caixa[['data', 'nome_funcionario', 'hora_abertura', 'hora_fechamento',
+                                     'Dinheiro líquido', 'Maquineta líquida', 'Retiradas líquidas',
+                                     'conta_bancaria', 'Total', 'Total Geral']], use_container_width=True, height=400)
 
                         st.subheader("📈 Estatísticas")
                         col_stat1, col_stat2, col_stat3, col_stat4 = st.columns(
@@ -1084,19 +1219,19 @@ with abas_principais[1]:
 
                         with col_stat1:
                             total_dinheiro = sum(
-                                [float(c['dinheiro'] or 0) for c in caixas])
+                                [c['dinheiro_liquido'] for c in caixas])
                             st.metric("💵 Total Dinheiro",
                                       formatar_moeda(total_dinheiro))
 
                         with col_stat2:
                             total_maquineta = sum(
-                                [float(c['maquineta'] or 0) for c in caixas])
+                                [c['maquineta_liquida'] for c in caixas])
                             st.metric("💳 Total Maquineta",
                                       formatar_moeda(total_maquineta))
 
                         with col_stat3:
                             total_retiradas = sum(
-                                [float(c['retiradas'] or 0) for c in caixas])
+                                [c['retiradas_liquidas'] for c in caixas])
                             st.metric("↗️ Total Retiradas",
                                       formatar_moeda(total_retiradas))
 
@@ -1108,7 +1243,10 @@ with abas_principais[1]:
 
                         df_caixa["Data"] = pd.to_datetime(df_caixa["data"])
                         df_diario = df_caixa.groupby(
-                            "Data")["Total"].sum().reset_index()
+                            "Data")["Total numérico"].sum().reset_index()
+                        df_diario = df_diario.rename(
+                            columns={"Total numérico": "Total"}
+                        )
                         st.line_chart(df_diario, x="Data",
                                       y="Total", height=300)
                     else:
@@ -1118,8 +1256,9 @@ with abas_principais[1]:
             # --- RELATÓRIO DE FORNECEDORES ---
             with tab_relatorios[1]:
                 st.subheader("📋 Relatório de Fornecedores")
-                response = supabase.table('fornecedor').select('*').execute()
-                fornecedores = response.data
+                fornecedores = buscar_registros_paginados(
+                    supabase.table('fornecedor').select('*')
+                )
 
                 if fornecedores:
                     fornecedores_completo = []
@@ -1168,8 +1307,9 @@ with abas_principais[1]:
             # --- RELATÓRIO DE INVESTIMENTOS ---
             with tab_relatorios[2]:
                 st.subheader("📊 Relatório de Investimentos")
-                response = supabase.table('investidores').select('*').execute()
-                investidores_data = response.data
+                investidores_data = buscar_registros_paginados(
+                    supabase.table('investidores').select('*')
+                )
 
                 if investidores_data:
                     df_investidores = pd.DataFrame(investidores_data)
@@ -1244,9 +1384,13 @@ with abas_principais[1]:
                         "Data fim:", datetime.now().date(), key="data_fim_fluxo")
 
                 if st.button("📊 Gerar Fluxo de Caixa", key="btn_fluxo_caixa"):
-                    response_caixa = supabase.table('caixa').select(
-                        '*').gte('data', data_inicio_fluxo.isoformat()).lte('data', data_fim_fluxo.isoformat()).execute()
-                    caixas_periodo = response_caixa.data
+                    caixas_periodo = aplicar_estornos_nos_caixas(
+                        buscar_registros_paginados(
+                            supabase.table('caixa').select('*')
+                            .gte('data', data_inicio_fluxo.isoformat())
+                            .lte('data', data_fim_fluxo.isoformat())
+                        )
+                    )
 
                     totais = calcular_totais()
 
@@ -1279,8 +1423,7 @@ with abas_principais[1]:
                         if caixas_periodo:
                             df_fluxo = pd.DataFrame(caixas_periodo)
                             df_fluxo['data'] = pd.to_datetime(df_fluxo['data'])
-                            df_fluxo['total_dia'] = df_fluxo['dinheiro'] + \
-                                df_fluxo['maquineta'] - df_fluxo['retiradas']
+                            df_fluxo['total_dia'] = df_fluxo['total_liquido']
                             fluxo_medio = df_fluxo['total_dia'].mean()
                             st.metric("📊 Fluxo Médio Diário",
                                       formatar_moeda(fluxo_medio))
@@ -1316,11 +1459,11 @@ with abas_principais[1]:
                         composicao_data = {
                             'Categoria': ['Dinheiro', 'Maquineta', 'Bancário', 'Retiradas'],
                             'Valor': [
-                                sum([c['dinheiro'] or 0 for c in caixas_periodo]),
-                                sum([c['maquineta'] or 0 for c in caixas_periodo]),
+                                sum([c['dinheiro_liquido'] for c in caixas_periodo]),
+                                sum([c['maquineta_liquida'] for c in caixas_periodo]),
                                 sum([c['conta_bancaria']
                                     or 0 for c in caixas_periodo]),
-                                sum([c['retiradas'] or 0 for c in caixas_periodo]) * -1
+                                sum([c['retiradas_liquidas'] for c in caixas_periodo]) * -1
                             ]
                         }
                         df_composicao = pd.DataFrame(composicao_data)
@@ -1352,8 +1495,7 @@ with abas_principais[1]:
                                         f"**Horário:** {caixa['hora_abertura']} - {caixa['hora_fechamento']}")
 
                                 with col_caixa2:
-                                    total_caixa = (
-                                        caixa['dinheiro'] or 0) + (caixa['maquineta'] or 0) - (caixa['retiradas'] or 0)
+                                    total_caixa = caixa['total_liquido']
                                     st.metric("💰 Total Caixa",
                                               formatar_moeda(total_caixa))
 
@@ -1380,9 +1522,8 @@ with abas_principais[1]:
 
                 elif modo_visualizacao == "Por Produto":
                     st.write("### 📊 Estoque Agrupado por Produto")
-                    response = supabase.table('estoque').select(
-                        'produto, quantidade, data, caixa_id').execute()
-                    estoque_data = response.data
+                    estoque_data = buscar_registros_paginados(supabase.table('estoque').select(
+                        'produto, quantidade, data, caixa_id'))
 
                     if estoque_data:
                         df_estoque = pd.DataFrame(estoque_data)
@@ -1400,9 +1541,8 @@ with abas_principais[1]:
 
                 else:
                     st.write("### 📊 Estoque por Data")
-                    response = supabase.table('estoque').select(
-                        'data, produto, quantidade').execute()
-                    datas_estoque = response.data
+                    datas_estoque = buscar_registros_paginados(supabase.table('estoque').select(
+                        'data, produto, quantidade'))
 
                     if datas_estoque:
                         df_datas = pd.DataFrame(datas_estoque)
@@ -1425,9 +1565,8 @@ with abas_principais[1]:
 
                 st.divider()
                 st.subheader("📈 Estatísticas Gerais de Estoque")
-                response = supabase.table('estoque').select(
-                    'quantidade, produto, data, caixa_id').execute()
-                estoque_geral = response.data
+                estoque_geral = buscar_registros_paginados(supabase.table('estoque').select(
+                    'quantidade, produto, data, caixa_id'))
 
                 if estoque_geral:
                     df_geral = pd.DataFrame(estoque_geral)
@@ -1462,9 +1601,13 @@ with abas_principais[1]:
                         "Data fim:", datetime.now().date(), key="data_fim_bancario")
 
                 if st.button("📈 Gerar Relatório Bancário", key="btn_relatorio_bancario"):
-                    response = supabase.table('caixa').select(
-                        '*').gte('data', data_inicio.isoformat()).lte('data', data_fim.isoformat()).execute()
-                    caixas_periodo = response.data
+                    caixas_periodo = aplicar_estornos_nos_caixas(
+                        buscar_registros_paginados(
+                            supabase.table('caixa').select('*')
+                            .gte('data', data_inicio.isoformat())
+                            .lte('data', data_fim.isoformat())
+                        )
+                    )
 
                     if caixas_periodo:
                         df_bancario = pd.DataFrame(caixas_periodo)
@@ -1472,15 +1615,15 @@ with abas_principais[1]:
                             df_bancario['data'])
                         df_agrupado = df_bancario.groupby('data').agg({
                             'conta_bancaria': 'sum',
-                            'dinheiro': 'sum',
-                            'maquineta': 'sum',
-                            'retiradas': 'sum'
+                            'dinheiro_liquido': 'sum',
+                            'maquineta_liquida': 'sum',
+                            'retiradas_liquidas': 'sum'
                         }).reset_index()
 
                         total_bancario = df_agrupado['conta_bancaria'].sum()
-                        total_dinheiro = df_agrupado['dinheiro'].sum()
-                        total_maquineta = df_agrupado['maquineta'].sum()
-                        total_retiradas = df_agrupado['retiradas'].sum()
+                        total_dinheiro = df_agrupado['dinheiro_liquido'].sum()
+                        total_maquineta = df_agrupado['maquineta_liquida'].sum()
+                        total_retiradas = df_agrupado['retiradas_liquidas'].sum()
                         total_liquido = total_bancario + total_dinheiro + \
                             total_maquineta - total_retiradas
 
@@ -1504,18 +1647,23 @@ with abas_principais[1]:
                         st.line_chart(df_agrupado.set_index(
                             'data')['conta_bancaria'])
 
+                        st.subheader("📈 Análise de Tendência")
+                        if len(df_agrupado) > 1:
+                            df_agrupado['variação'] = df_agrupado['conta_bancaria'].pct_change() * 100
+                        else:
+                            df_agrupado['variação'] = None
+
+                        df_agrupado['variação'] = df_agrupado['variação'].apply(
+                            lambda valor: f"{valor:.2f}%" if pd.notna(valor) else "—"
+                        )
                         st.subheader("📋 Detalhes por Data")
-                        for col in ['conta_bancaria', 'dinheiro', 'maquineta', 'retiradas']:
-                            df_agrupado[col] = df_agrupado[col].apply(
-                                formatar_moeda)
+                        for col in ['conta_bancaria', 'dinheiro_liquido', 'maquineta_liquida', 'retiradas_liquidas']:
+                            df_agrupado[col] = df_agrupado[col].apply(formatar_moeda)
 
                         st.dataframe(
                             df_agrupado, use_container_width=True, height=300)
 
-                        st.subheader("📈 Análise de Tendência")
                         if len(df_agrupado) > 1:
-                            df_agrupado['variação'] = df_agrupado['conta_bancaria'].pct_change(
-                            ) * 100
                             col_tend1, col_tend2 = st.columns(2)
 
                             with col_tend1:
@@ -1553,9 +1701,12 @@ with abas_principais[1]:
             """)
 
             # Selecionar caixa para estorno
-            response = supabase.table('caixa').select(
-                '*').order('data', desc=True).order('hora_abertura', desc=True).execute()
-            caixas = response.data
+            caixas = aplicar_estornos_nos_caixas(
+                buscar_registros_paginados(
+                    supabase.table('caixa').select('*')
+                    .order('data', desc=True).order('hora_abertura', desc=True)
+                )
+            )
 
             if caixas:
                 opcoes_caixas = [
@@ -1586,9 +1737,16 @@ with abas_principais[1]:
                             key="tipo_estorno"
                         )
 
-                        valor_atual = caixa_dados[tipo_estorno] or 0
+                        valor_original = float(caixa_dados[tipo_estorno] or 0)
+                        estornos_existentes = buscar_estornos_caixa(idx)
+                        total_ja_estornado = sum(
+                            float(item['valor_estorno'] or 0)
+                            for item in estornos_existentes
+                            if item['tipo_lancamento'] == tipo_estorno
+                        )
+                        valor_atual = max(0.0, valor_original - total_ja_estornado)
                         st.write(
-                            f"**Valor atual em {tipo_estorno}:** {formatar_moeda(valor_atual)}")
+                            f"**Valor ainda disponível para estorno em {tipo_estorno}:** {formatar_moeda(valor_atual)}")
 
                         valor_estorno = st.number_input(
                             "Valor a estornar:",
@@ -1596,7 +1754,7 @@ with abas_principais[1]:
                             max_value=float(valor_atual),
                             value=0.0,
                             format="%.2f",
-                            key="valor_estorno"
+                            key=f"valor_estorno_{idx}_{tipo_estorno}"
                         )
 
                     with col_est2:
@@ -1698,7 +1856,7 @@ with abas_principais[2]:
                 st.write("""
                 **🔹 ABRIR CAIXA:**
                 1. Vá para a aba 'Caixa'
-                2. Digite seu nome no campo 'Nome da Funcionária'
+                2. Seu nome é preenchido automaticamente a partir do perfil autenticado
                 3. Clique em 'Abrir Caixa'
                 4. O sistema registra automaticamente data e hora
                 
@@ -1722,7 +1880,7 @@ with abas_principais[2]:
                 3. Clique em 'Adicionar ao Estoque'
                 
                 **🔹 EDITAR ESTOQUE:**
-                1. Digite seu nome no campo 'Editar Estoque'
+                1. Acesse a seção de estoque com sua conta autenticada
                 2. Expanda o item desejado
                 3. Ajuste a quantidade
                 4. Clique em 'Atualizar'
@@ -1737,12 +1895,13 @@ with abas_principais[2]:
             with st.expander("👤 Área Administrativa"):
                 st.write("""
                 **🔹 ACESSO ADMIN:**
-                - Login: admin
-                - Senha: evento123
+                - Cada pessoa entra com sua própria conta criada no Supabase Auth
+                - O papel `admin` ou `operador` é atribuído no perfil `app_perfis`
+                - Não configure senhas em Streamlit Secrets nem compartilhe credenciais
                 
                 **🔹 RELATÓRIOS COMPLETOS:**
                 1. Acesse a aba 'Admin'
-                2. Faça login com credenciais
+                2. Entre com a conta Supabase Auth que possui perfil `admin`
                 3. Navegue pelas abas de relatórios:
                    - 🏦 Bancário
                    - 🎯 Investimentos  
@@ -1783,15 +1942,15 @@ with abas_principais[2]:
         st.subheader("❓ Perguntas Frequentes")
         faq_items = [
             {"pergunta": "Digitei um valor errado no caixa, e agora?",
-                "resposta": "Use a opção 'Editar Caixa Existente' para corrigir. Selecione seu nome, escolha o caixa e ajuste os valores."},
+                "resposta": "A edição de caixas existentes é restrita ao administrador. Solicite a correção ao responsável pelo sistema."},
             {"pergunta": "Registrei a quantidade errada no estoque?",
-                "resposta": "Use a seção 'Editar Estoque', digite seu nome e ajuste as quantidades dos itens."},
+                "resposta": "Acesse a seção de estoque com sua conta autenticada e ajuste as quantidades dos itens permitidos."},
             {"pergunta": "Posso editar caixas de outros dias?",
-                "resposta": "Sim, basta selecionar a data desejada no modo 'Editar Caixa Existente'."},
+                "resposta": "Somente o administrador pode editar caixas existentes, inclusive os de outros dias."},
             {"pergunta": "Como visualizar relatórios completos?",
                 "resposta": "Acesse a área Admin → Relatórios para uma visão detalhada de todos os dados."},
             {"pergunta": "Esqueci minhas credenciais administrativas?",
-                "resposta": "Entre em contato com o suporte pelo email thalita.muniz.amorim@gmail.com"},
+                "resposta": "Solicite ao administrador que redefina sua senha pelo Supabase Auth. Não compartilhe sua senha com o suporte."},
             {"pergunta": "Como fechar o caixa corretamente?",
                 "resposta": "Preencha todos os valores (dinheiro, maquineta, retiradas) e confirme antes de finalizar."},
             {"pergunta": "O que fazer se o sistema travar?",
@@ -1824,8 +1983,9 @@ with abas_principais[2]:
 
         if st.button("📨 Enviar Relatório de Problema", type="primary", key="btn_report_bug"):
             if problema and contato_email and tipo_problema != "Selecione...":
-                st.success(
-                    "✅ Relatório enviado com sucesso! Entraremos em contato em breve.")
+                st.warning(
+                    "O relatório ainda não foi enviado. Esta versão apenas prepara o resumo; "
+                    "copie as informações abaixo e encaminhe ao suporte.")
                 st.info(f"""
                 **📋 Resumo do Report:**
                 - **Tipo:** {tipo_problema}
@@ -1860,7 +2020,7 @@ with footer_col3:
                obter_horario_brasilia().strftime("%d/%m/%Y %H:%M"))
 
 # --- BOTÕES DE AÇÃO RÁPIDA ---
-if st.session_state.admin_logado:
+if st.session_state.auth_role == "admin":
     st.sidebar.write("---")
     st.sidebar.subheader("⚡ Ações Rápidas")
 
@@ -1872,13 +2032,14 @@ if st.session_state.admin_logado:
 
     if st.sidebar.button("📋 Relatório Hoje", key="btn_report_today"):
         data_hoje = obter_horario_brasilia().date().isoformat()
-        response = supabase.table('caixa').select(
-            '*').eq('data', data_hoje).execute()
-        caixas_hoje = response.data
+        caixas_hoje = aplicar_estornos_nos_caixas(
+            buscar_registros_paginados(
+                supabase.table('caixa').select('*').eq('data', data_hoje)
+            )
+        )
 
         if caixas_hoje:
-            total_hoje = sum([(c.get('dinheiro', 0) or 0) + (c.get('maquineta', 0)
-                             or 0) - (c.get('retiradas', 0) or 0) for c in caixas_hoje])
+            total_hoje = sum(c['total_liquido'] for c in caixas_hoje)
             st.sidebar.success(f"💰 Total hoje: {formatar_moeda(total_hoje)}")
         else:
             st.sidebar.info("ℹ️ Nenhum caixa hoje")
