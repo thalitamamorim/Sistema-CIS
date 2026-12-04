@@ -90,6 +90,20 @@ def entrada_monetaria(label, key, valor_minimo=0.0):
 # --- Funções de acesso ao Supabase ---
 
 
+def buscar_registros_paginados(query, tamanho_pagina=1000):
+    """Recupera todos os registros de uma consulta usando paginação explícita."""
+    registros = []
+    inicio = 0
+    while True:
+        resposta = query.range(inicio, inicio + tamanho_pagina - 1).execute()
+        pagina = resposta.data or []
+        registros.extend(pagina)
+        if len(pagina) < tamanho_pagina:
+            break
+        inicio += tamanho_pagina
+    return registros
+
+
 def executar_query(tabela, operacao="select", filtros={}, dados=None, id=None):
     try:
         if operacao == "select":
@@ -110,7 +124,9 @@ def executar_query(tabela, operacao="select", filtros={}, dados=None, id=None):
 
 def buscar_todos(tabela, ordenar_por="id", ascendente=True):
     try:
-        return supabase.table(tabela).select("*").order(ordenar_por, ascending=ascendente).execute()
+        return type("RespostaPaginada", (), {"data": buscar_registros_paginados(
+            supabase.table(tabela).select("*").order(ordenar_por, ascending=ascendente)
+        )})()
     except Exception as e:
         st.error(f"Erro ao buscar dados: {e}")
         return None
@@ -145,9 +161,9 @@ def registrar_pagamento_fornecedor(fornecedor_id, valor_pago, origem_pagamento, 
 def obter_historico_pagamentos(fornecedor_id):
     """Obtém histórico de pagamentos de um fornecedor"""
     try:
-        response = supabase.table('historico_pagamentos').select(
-            '*').eq('fornecedor_id', fornecedor_id).order('data_pagamento', desc=True).execute()
-        return response.data
+        query = supabase.table('historico_pagamentos').select(
+            '*').eq('fornecedor_id', fornecedor_id).order('data_pagamento', desc=True)
+        return buscar_registros_paginados(query)
     except Exception as e:
         st.error(f"Erro ao buscar histórico: {e}")
         return []
@@ -169,17 +185,23 @@ def buscar_estoque_por_caixa(caixa_id):
 def buscar_caixas_com_estoque():
     """Busca caixas que têm estoque relacionado"""
     try:
-        response = supabase.table('caixa').select(
-            '*').not_.is_('hora_fechamento', None).order('data', desc=True).execute()
-        caixas = response.data
+        query_caixas = supabase.table('caixa').select(
+            '*').not_.is_('hora_fechamento', None).order('data', desc=True)
+        caixas = buscar_registros_paginados(query_caixas)
+        todos_itens = buscar_registros_paginados(
+            supabase.table('estoque').select('*')
+        )
+        estoque_por_caixa = {}
+        for item in todos_itens:
+            if item.get('caixa_id') is not None:
+                estoque_por_caixa.setdefault(item['caixa_id'], []).append(item)
 
         caixas_com_estoque = []
         for caixa in caixas:
-            estoque = buscar_estoque_por_caixa(caixa['id'])
+            estoque = estoque_por_caixa.get(caixa['id'], [])
             if estoque:
                 caixa['itens_estoque'] = estoque
-                caixa['total_itens'] = sum(item['quantidade']
-                                           for item in estoque)
+                caixa['total_itens'] = sum(item['quantidade'] for item in estoque)
                 caixas_com_estoque.append(caixa)
 
         return caixas_com_estoque
@@ -203,13 +225,13 @@ def obter_caixa_aberto_hoje(funcionaria_nome):
 def calcular_totais_investimentos():
     """Calcula totais relacionados aos investimentos"""
     try:
-        response = supabase.table('investidores').select(
-            'valor_investido, valor_devolvido, devolvido').execute()
+        investidores = buscar_registros_paginados(supabase.table('investidores').select(
+            'valor_investido, valor_devolvido, devolvido'))
         total_investido = 0
         total_devolvido = 0
         total_a_devolver = 0
 
-        for item in response.data:
+        for item in investidores:
             total_investido += item['valor_investido'] or 0
             total_devolvido += item['valor_devolvido'] or 0
             if not item['devolvido']:
@@ -229,13 +251,12 @@ def calcular_totais_investimentos():
 def calcular_totais():
     """Calcula os totais financeiros descontando cada estorno uma única vez."""
     try:
-        response = supabase.table('caixa').select('*').execute()
-        caixas = response.data or []
-        estornos_response = supabase.table('estornos_caixa').select(
+        caixas = buscar_registros_paginados(supabase.table('caixa').select('*'))
+        estornos = buscar_registros_paginados(supabase.table('estornos_caixa').select(
             'caixa_id, valor_estorno, tipo_lancamento'
-        ).execute()
+        ))
         estornos_por_caixa = {}
-        for estorno in (estornos_response.data or []):
+        for estorno in estornos:
             caixa_id = estorno['caixa_id']
             totais = estornos_por_caixa.setdefault(
                 caixa_id, {'dinheiro': 0.0, 'maquineta': 0.0, 'retiradas': 0.0}
@@ -257,9 +278,10 @@ def calcular_totais():
                 total_caixa += dinheiro_liquido + maquineta_liquida - retiradas_liquidas
                 total_conta_bancaria += float(caixa['conta_bancaria'] or 0)
 
-        response = supabase.table('fornecedor').select('valor, valor_pago').execute()
-        total_fornecedores = sum(float(item['valor'] or 0) for item in (response.data or []))
-        total_pago = sum(float(item['valor_pago'] or 0) for item in (response.data or []))
+        fornecedores = buscar_registros_paginados(
+            supabase.table('fornecedor').select('valor, valor_pago'))
+        total_fornecedores = sum(float(item['valor'] or 0) for item in fornecedores)
+        total_pago = sum(float(item['valor_pago'] or 0) for item in fornecedores)
         total_a_pagar = total_fornecedores - total_pago
         totais_invest = calcular_totais_investimentos()
         saldo_disponivel = total_caixa + total_conta_bancaria - total_a_pagar - totais_invest['total_a_devolver']
@@ -339,9 +361,9 @@ def buscar_estornos_caixa(caixa_id=None):
         if caixa_id:
             query = query.eq('caixa_id', caixa_id)
 
-        response = query.order('data_estorno', desc=True).order(
-            'hora_estorno', desc=True).execute()
-        return response.data
+        query = query.order('data_estorno', desc=True).order(
+            'hora_estorno', desc=True)
+        return buscar_registros_paginados(query)
     except Exception as e:
         st.error(f"Erro ao buscar estornos: {e}")
         return []
@@ -603,9 +625,8 @@ with abas_principais[0]:
 
     with col6:
         st.info("📊 Estoque Atual")
-        response = supabase.table('estoque').select(
-            'produto, quantidade').execute()
-        estoque_atual = response.data
+        estoque_atual = buscar_registros_paginados(supabase.table('estoque').select(
+            'produto, quantidade'))
 
         if estoque_atual:
             df_estoque = pd.DataFrame(estoque_atual)
@@ -844,16 +865,16 @@ with abas_principais[1]:
                                     valor_restante), value=float(valor_restante), format="%.2f", key=f"devolucao_{inv['id']}")
 
                                 if st.button("💵 Registrar Devolução", key=f"devolver_{inv['id']}"):
-                                    novo_valor_devolvido = inv['valor_devolvido'] + \
-                                        valor_devolucao
-                                    devolvido_completo = novo_valor_devolvido >= inv['valor_investido']
-                                    supabase.table('investidores').update({
-                                        'valor_devolvido': novo_valor_devolvido,
-                                        'devolvido': devolvido_completo,
-                                        'data_devolucao': obter_horario_brasilia().date().isoformat() if devolvido_completo else None
-                                    }).eq('id', inv['id']).execute()
-                                    st.success(
-                                        f"✅ Devolução de {formatar_moeda(valor_devolucao)} registrada!")
+                                    try:
+                                        supabase.rpc("registrar_devolucao_investidor_atomic", {
+                                            "p_investidor_id": inv['id'],
+                                            "p_valor_devolucao": round(float(valor_devolucao), 2),
+                                            "p_observacao": None
+                                        }).execute()
+                                        st.success(
+                                            f"✅ Devolução de {formatar_moeda(valor_devolucao)} registrada!")
+                                    except Exception as e:
+                                        st.error(f"Erro ao registrar devolução: {e}")
                                     time.sleep(1)
                                     st.rerun()
                 else:
@@ -1349,9 +1370,8 @@ with abas_principais[1]:
 
                 elif modo_visualizacao == "Por Produto":
                     st.write("### 📊 Estoque Agrupado por Produto")
-                    response = supabase.table('estoque').select(
-                        'produto, quantidade, data, caixa_id').execute()
-                    estoque_data = response.data
+                    estoque_data = buscar_registros_paginados(supabase.table('estoque').select(
+                        'produto, quantidade, data, caixa_id'))
 
                     if estoque_data:
                         df_estoque = pd.DataFrame(estoque_data)
@@ -1369,9 +1389,8 @@ with abas_principais[1]:
 
                 else:
                     st.write("### 📊 Estoque por Data")
-                    response = supabase.table('estoque').select(
-                        'data, produto, quantidade').execute()
-                    datas_estoque = response.data
+                    datas_estoque = buscar_registros_paginados(supabase.table('estoque').select(
+                        'data, produto, quantidade'))
 
                     if datas_estoque:
                         df_datas = pd.DataFrame(datas_estoque)
@@ -1394,9 +1413,8 @@ with abas_principais[1]:
 
                 st.divider()
                 st.subheader("📈 Estatísticas Gerais de Estoque")
-                response = supabase.table('estoque').select(
-                    'quantidade, produto, data, caixa_id').execute()
-                estoque_geral = response.data
+                estoque_geral = buscar_registros_paginados(supabase.table('estoque').select(
+                    'quantidade, produto, data, caixa_id'))
 
                 if estoque_geral:
                     df_geral = pd.DataFrame(estoque_geral)
@@ -1801,8 +1819,9 @@ with abas_principais[2]:
 
         if st.button("📨 Enviar Relatório de Problema", type="primary", key="btn_report_bug"):
             if problema and contato_email and tipo_problema != "Selecione...":
-                st.success(
-                    "✅ Relatório enviado com sucesso! Entraremos em contato em breve.")
+                st.warning(
+                    "O relatório ainda não foi enviado. Esta versão apenas prepara o resumo; "
+                    "copie as informações abaixo e encaminhe ao suporte.")
                 st.info(f"""
                 **📋 Resumo do Report:**
                 - **Tipo:** {tipo_problema}
