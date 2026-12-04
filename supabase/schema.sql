@@ -275,6 +275,23 @@ revoke all on function public.validar_atualizacao_caixa() from public, anon;
 grant execute on function public.validar_atualizacao_caixa() to authenticated;
 
 
+
+-- Privilégios SQL básicos para usuários autenticados; RLS continua
+-- determinando quais linhas cada papel pode acessar.
+grant select on public.app_perfis to authenticated;
+grant select, insert, update, delete on
+    public.caixa,
+    public.estoque,
+    public.fornecedor,
+    public.historico_pagamentos,
+    public.investidores,
+    public.historico_devolucoes_investidor,
+    public.estornos_caixa
+to authenticated;
+
+grant usage, select on all sequences in schema public to authenticated;
+
+
 -- Operações financeiras transacionais ficam em transactions.sql.
 -- A autenticação é feita pelo Supabase Auth. Perfis são cadastrados manualmente
 -- em app_perfis, e as políticas limitam operadores aos próprios caixas.
