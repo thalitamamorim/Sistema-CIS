@@ -785,6 +785,17 @@ with abas_principais[0]:
             supabase.table('estoque').select('*')
             .eq('responsavel', nome_resp_estoque).order('data', desc=True)
         )
+        caixas_abertos_ids = set()
+        if st.session_state.auth_role == "admin":
+            caixas_abertos_ids = {item.get('caixa_id') for item in itens_estoque}
+        else:
+            caixas_abertos_ids = {
+                caixa['id'] for caixa in buscar_registros_paginados(
+                    supabase.table('caixa').select('id')
+                    .eq('operador_id', st.session_state.auth_user_id)
+                    .is_('hora_fechamento', None)
+                )
+            }
 
         if itens_estoque:
             for item in itens_estoque:
@@ -798,12 +809,19 @@ with abas_principais[0]:
                     with col_item2:
                         st.write("")
                         st.write("")
-                        if st.button("💾 Atualizar", key=f"update_estoque_{item['id']}"):
-                            supabase.table('estoque').update(
-                                {'quantidade': nova_qtd}).eq('id', item['id']).execute()
-                            st.success("✅ Quantidade atualizada!")
-                            time.sleep(1)
-                            st.rerun()
+                        pode_editar_item = (
+                            st.session_state.auth_role == "admin"
+                            or item.get('caixa_id') in caixas_abertos_ids
+                        )
+                        if pode_editar_item:
+                            if st.button("💾 Atualizar", key=f"update_estoque_{item['id']}"):
+                                supabase.table('estoque').update(
+                                    {'quantidade': nova_qtd}).eq('id', item['id']).execute()
+                                st.success("✅ Quantidade atualizada!")
+                                time.sleep(1)
+                                st.rerun()
+                        else:
+                            st.caption("Caixa fechado: item somente para consulta.")
 
             if st.session_state.auth_role == "admin":
                 if st.button("🗑️ Limpar Todos os Itens", type="secondary", key="clear_all_estoque"):
