@@ -28,7 +28,7 @@ jobs:
               opens = re.findall(r"^as (\$+)$", sql, flags=re.MULTILINE)
               closes = re.findall(r"^(\$+);$", sql, flags=re.MULTILINE)
               assert len(opens) == len(closes), f"Unbalanced dollar-quoted blocks in {filename}"
-              assert all(tag == "$" for tag in opens + closes), f"Malformed dollar delimiter in {filename}: {opens} / {closes}"
+              assert all(len(tag) == 2 for tag in opens + closes), f"Malformed dollar delimiter in {filename}: {opens} / {closes}"
               assert "create policy" in sql.lower() or filename.endswith("transactions.sql")
           print("Basic SQL structure checks passed.")
           PY
