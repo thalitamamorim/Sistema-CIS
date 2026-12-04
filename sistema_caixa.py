@@ -1856,7 +1856,7 @@ with abas_principais[2]:
                 st.write("""
                 **🔹 ABRIR CAIXA:**
                 1. Vá para a aba 'Caixa'
-                2. Digite seu nome no campo 'Nome da Funcionária'
+                2. Seu nome é preenchido automaticamente a partir do perfil autenticado
                 3. Clique em 'Abrir Caixa'
                 4. O sistema registra automaticamente data e hora
                 
@@ -1880,7 +1880,7 @@ with abas_principais[2]:
                 3. Clique em 'Adicionar ao Estoque'
                 
                 **🔹 EDITAR ESTOQUE:**
-                1. Digite seu nome no campo 'Editar Estoque'
+                1. Acesse a seção de estoque com sua conta autenticada
                 2. Expanda o item desejado
                 3. Ajuste a quantidade
                 4. Clique em 'Atualizar'
@@ -1944,13 +1944,13 @@ with abas_principais[2]:
             {"pergunta": "Digitei um valor errado no caixa, e agora?",
                 "resposta": "Use a opção 'Editar Caixa Existente' para corrigir. Selecione seu nome, escolha o caixa e ajuste os valores."},
             {"pergunta": "Registrei a quantidade errada no estoque?",
-                "resposta": "Use a seção 'Editar Estoque', digite seu nome e ajuste as quantidades dos itens."},
+                "resposta": "Acesse a seção de estoque com sua conta autenticada e ajuste as quantidades dos itens permitidos.")},
             {"pergunta": "Posso editar caixas de outros dias?",
                 "resposta": "Sim, basta selecionar a data desejada no modo 'Editar Caixa Existente'."},
             {"pergunta": "Como visualizar relatórios completos?",
                 "resposta": "Acesse a área Admin → Relatórios para uma visão detalhada de todos os dados."},
             {"pergunta": "Esqueci minhas credenciais administrativas?",
-                "resposta": "Entre em contato com o suporte pelo email thalita.muniz.amorim@gmail.com"},
+                "resposta": "Solicite ao administrador que redefina sua senha pelo Supabase Auth. Não compartilhe sua senha com o suporte."},
             {"pergunta": "Como fechar o caixa corretamente?",
                 "resposta": "Preencha todos os valores (dinheiro, maquineta, retiradas) e confirme antes de finalizar."},
             {"pergunta": "O que fazer se o sistema travar?",
