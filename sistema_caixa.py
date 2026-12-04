@@ -17,13 +17,27 @@ st.set_page_config(
 # --- Conexão com Supabase ---
 
 
-@st.cache_resource
 def init_supabase():
-    supabase: Client = create_client(
+    """Cria um cliente isolado por sessão Streamlit."""
+    client: Client = create_client(
         st.secrets["supabase"]["url"],
         st.secrets["supabase"]["key"]
     )
-    return supabase
+    access_token = st.session_state.get("auth_access_token")
+    refresh_token = st.session_state.get("auth_refresh_token")
+    if access_token and refresh_token:
+        try:
+            client.auth.set_session(access_token, refresh_token)
+            sessao = client.auth.get_session()
+            if sessao and sessao.access_token:
+                st.session_state.auth_access_token = sessao.access_token
+                st.session_state.auth_refresh_token = sessao.refresh_token
+        except Exception:
+            st.session_state.pop("auth_access_token", None)
+            st.session_state.pop("auth_refresh_token", None)
+            st.session_state.pop("auth_user_id", None)
+            st.session_state.pop("auth_role", None)
+    return client
 
 
 supabase = init_supabase()
@@ -372,11 +386,69 @@ def buscar_estornos_caixa(caixa_id=None):
 # --- Interface ---
 st.title("💰 Sistema EventoCaixa")
 
-# Verificar login para área admin
-if "admin_logado" not in st.session_state:
-    st.session_state.admin_logado = False
-if "admin_usuario" not in st.session_state:
-    st.session_state.admin_usuario = ""
+# Autenticação obrigatória via Supabase Auth
+if not st.session_state.get("auth_access_token"):
+    st.subheader("🔐 Acesso ao Sistema")
+    with st.form("form_login_supabase"):
+        email_login = st.text_input("E-mail")
+        senha_login = st.text_input("Senha", type="password")
+        enviar_login = st.form_submit_button("Entrar", type="primary")
+    if enviar_login:
+        try:
+            resultado = supabase.auth.sign_in_with_password({
+                "email": email_login.strip(),
+                "password": senha_login
+            })
+            sessao = resultado.session
+            usuario = resultado.user
+            if not sessao or not usuario:
+                st.error("Não foi possível iniciar a sessão.")
+                st.stop()
+            st.session_state.auth_access_token = sessao.access_token
+            st.session_state.auth_refresh_token = sessao.refresh_token
+            st.session_state.auth_user_id = str(usuario.id)
+            perfil_resp = supabase.table("app_perfis").select(
+                "nome, role, ativo"
+            ).eq("user_id", str(usuario.id)).maybe_single().execute()
+            perfil = perfil_resp.data
+            if not perfil or not perfil.get("ativo"):
+                supabase.auth.sign_out()
+                for chave in ("auth_access_token", "auth_refresh_token", "auth_user_id"):
+                    st.session_state.pop(chave, None)
+                st.error("Usuário sem perfil ativo. Solicite acesso ao administrador.")
+                st.stop()
+            st.session_state.auth_role = perfil["role"]
+            st.session_state.auth_nome = perfil["nome"]
+            st.rerun()
+        except Exception:
+            st.error("E-mail ou senha inválidos, ou perfil ainda não configurado.")
+    st.stop()
+
+# Validar perfil em cada sessão autenticada
+try:
+    perfil_resp = supabase.table("app_perfis").select(
+        "nome, role, ativo"
+    ).eq("user_id", st.session_state.auth_user_id).maybe_single().execute()
+    perfil = perfil_resp.data
+    if not perfil or not perfil.get("ativo"):
+        raise RuntimeError("Perfil inativo ou removido.")
+    st.session_state.auth_role = perfil["role"]
+    st.session_state.auth_nome = perfil["nome"]
+except Exception:
+    st.error("Sessão inválida ou perfil desativado. Entre novamente.")
+    st.session_state.clear()
+    st.stop()
+
+if st.button("🚪 Sair", key="btn_logout_global"):
+    try:
+        supabase.auth.sign_out()
+    finally:
+        for chave in list(st.session_state.keys()):
+            if chave.startswith("auth_"):
+                st.session_state.pop(chave, None)
+    st.rerun()
+
+st.caption(f"Acesso: {st.session_state.auth_nome} · Perfil: {st.session_state.auth_role}")
 
 # Abas principais: Caixa, Admin e Suporte
 abas_principais = st.tabs(["📋 Caixa", "👤 Admin", "🆘 Suporte"])
@@ -408,6 +480,7 @@ with abas_principais[0]:
                             'data': data_hoje,
                             'hora_abertura': hora_abertura,
                             'nome_funcionario': nome_func,
+                            'operador_id': st.session_state.auth_user_id,
                             'dinheiro': 0.0,
                             'maquineta': 0.0,
                             'conta_bancaria': 0.0,
@@ -680,967 +753,927 @@ with abas_principais[0]:
 
 # --- ABA ADMIN ---
 with abas_principais[1]:
-    st.header("👤 Área Administrativa")
-
-    if not st.session_state.admin_logado:
-        st.subheader("🔐 Login Administrativo")
-
-        col_login1, col_login2 = st.columns(2)
-
-        with col_login1:
-            usuario = st.text_input("Usuário", key="admin_usuario_input")
-            senha = st.text_input("Senha", type="password",
-                                  key="admin_senha_input")
-
-            if st.button("Entrar", key="btn_login"):
-                admin_config = st.secrets.get("admin", {})
-                usuario_configurado = admin_config.get("username")
-                senha_configurada = admin_config.get("password")
-
-                if not usuario_configurado or not senha_configurada:
-                    st.error(
-                        "Acesso administrativo não configurado. "
-                        "Defina [admin].username e [admin].password "
-                        "nas configurações de secrets."
-                    )
-                elif usuario == usuario_configurado and senha == senha_configurada:
-                    st.session_state.admin_logado = True
-                    st.session_state.admin_usuario = usuario
-                    st.rerun()
-                else:
-                    st.error("Credenciais inválidas!")
-
-        with col_login2:
-            st.info("""
-            **Insira suas credenciais administrativas.**
-            ⚠️ Em caso de esquecimento, contactar o suporte.
-            """)
-
+    if st.session_state.auth_role != "admin":
+        st.warning("Esta área é exclusiva para administradores.")
     else:
-        st.success(f"👋 Bem-vindo(a), {st.session_state.admin_usuario}!")
+        st.header("👤 Área Administrativa")
 
-        if st.button("🚪 Sair", key="btn_logout"):
-            st.session_state.admin_logado = False
-            st.session_state.admin_usuario = ""
-            st.rerun()
+            st.subheader("📊 Dashboard Financeiro")
+            totais = calcular_totais()
 
-        st.divider()
-        st.subheader("📊 Dashboard Financeiro")
-        totais = calcular_totais()
+            col_metric1, col_metric2, col_metric3, col_metric4 = st.columns(4)
+            with col_metric1:
+                st.metric("💰 Caixa", formatar_moeda(totais['total_caixa']))
+                st.metric("🏦 Bancária", formatar_moeda(
+                    totais['total_conta_bancaria']))
 
-        col_metric1, col_metric2, col_metric3, col_metric4 = st.columns(4)
-        with col_metric1:
-            st.metric("💰 Caixa", formatar_moeda(totais['total_caixa']))
-            st.metric("🏦 Bancária", formatar_moeda(
-                totais['total_conta_bancaria']))
+            with col_metric2:
+                st.metric("📋 Fornecedores", formatar_moeda(
+                    totais['total_fornecedores']))
+                st.metric("⏳ A Pagar", formatar_moeda(
+                    totais['total_a_pagar']), delta=formatar_moeda(-totais['total_a_pagar']))
 
-        with col_metric2:
-            st.metric("📋 Fornecedores", formatar_moeda(
-                totais['total_fornecedores']))
-            st.metric("⏳ A Pagar", formatar_moeda(
-                totais['total_a_pagar']), delta=formatar_moeda(-totais['total_a_pagar']))
+            with col_metric3:
+                st.metric("🎯 A Devolver", formatar_moeda(
+                    totais['total_a_devolver']), delta=formatar_moeda(-totais['total_a_devolver']))
+                st.metric("💵 Saldo", formatar_moeda(
+                    totais['saldo_disponivel']), delta=formatar_moeda(totais['saldo_disponivel']))
 
-        with col_metric3:
-            st.metric("🎯 A Devolver", formatar_moeda(
-                totais['total_a_devolver']), delta=formatar_moeda(-totais['total_a_devolver']))
-            st.metric("💵 Saldo", formatar_moeda(
-                totais['saldo_disponivel']), delta=formatar_moeda(totais['saldo_disponivel']))
-
-        with col_metric4:
-            st.metric("📊 Total Investido", formatar_moeda(
-                totais['total_investido']))
-            st.metric("💵 Devolvido", formatar_moeda(totais['total_devolvido']))
-
-        st.divider()
-        # Abas para os diferentes módulos administrativos
-        abas_admin = st.tabs(
-            ["🏦 Bancário", "🎯 Investimentos",
-                "📋 Fornecedores", "📊 Relatórios", "🔄 Estornos"]
-        )
-
-        # --- ABA BANCÁRIO ---
-        with abas_admin[0]:
-            st.subheader("🏦 Controle de Conta Bancária")
-
-            data_selecionada = st.date_input(
-                "Selecione a data:", datetime.now().date(), key="data_conta_bancaria")
-
-            response = supabase.table('caixa').select(
-                '*').eq('data', data_selecionada.isoformat()).execute()
-            caixas_do_dia = response.data
-
-            if caixas_do_dia:
-                st.write(f"**Caixas encontrados para {data_selecionada}:**")
-                total_conta_dia = sum(
-                    [caixa.get('conta_bancaria', 0) or 0 for caixa in caixas_do_dia])
-
-                col_bank1, col_bank2 = st.columns(2)
-
-                with col_bank1:
-                    st.metric("💰 Total em Conta (Dia)",
-                              formatar_moeda(total_conta_dia))
-                    valor_conta = entrada_monetaria(
-                        "💳 Valor a adicionar à conta bancária", "valor_conta_bancaria", valor_minimo=0.0)
-
-                    if st.button("💾 Adicionar à Conta Bancária", key="add_conta_bancaria"):
-                        valor_por_caixa = valor_conta / \
-                            len(caixas_do_dia) if caixas_do_dia else 0
-                        for caixa in caixas_do_dia:
-                            novo_valor = (
-                                caixa.get('conta_bancaria', 0) or 0) + valor_por_caixa
-                            supabase.table('caixa').update({'conta_bancaria': novo_valor}).eq(
-                                'id', caixa['id']).execute()
-                        st.success(
-                            f"✅ Valor de {formatar_moeda(valor_conta)} adicionado à conta bancária!")
-                        time.sleep(1)
-                        st.rerun()
-
-                with col_bank2:
-                    st.write("**Valores por caixa:**")
-                    for caixa in caixas_do_dia:
-                        st.write(
-                            f"{caixa['nome_funcionario']}: {formatar_moeda(caixa.get('conta_bancaria', 0) or 0)}")
-            else:
-                st.warning(
-                    f"Nenhum caixa encontrado para {data_selecionada}. Abra caixas primeiro para adicionar valores bancários.")
-
-        # --- ABA INVESTIMENTOS ---
-        with abas_admin[1]:
-            st.subheader("🎯 Controle de Investimentos")
-            col_inv1, col_inv2 = st.columns(2)
-
-            with col_inv1:
-                st.write("### 👥 Investidores")
-                response = supabase.table('investidores').select(
-                    'nome, valor_investido, valor_devolvido').execute()
-                investidores_data = response.data
-
-                if investidores_data:
-                    df_investidores = pd.DataFrame(investidores_data)
-                    totais_investidores = df_investidores.groupby('nome').agg(
-                        {'valor_investido': 'sum', 'valor_devolvido': 'sum'}).reset_index()
-
-                    st.write("**📊 Totais por Investidor:**")
-                    for _, total in totais_investidores.iterrows():
-                        nome = total['nome']
-                        total_investido = total['valor_investido']
-                        total_devolvido = total['valor_devolvido']
-                        restante = total_investido - total_devolvido
-
-                        col_total1, col_total2, col_total3 = st.columns(3)
-                        with col_total1:
-                            st.metric(f"💰 {nome}", formatar_moeda(
-                                total_investido))
-                        with col_total2:
-                            st.metric("💵 Devolvido",
-                                      formatar_moeda(total_devolvido))
-                        with col_total3:
-                            st.metric("⏳ Restante", formatar_moeda(restante))
-
-                    st.divider()
-                    response = supabase.table('investidores').select(
-                        '*').order('nome').order('id').execute()
-                    investidores = response.data
-
-                    st.write("**📋 Investimentos Individuais:**")
-                    for inv in investidores:
-                        with st.expander(f"{inv['nome']} - {formatar_moeda(inv['valor_investido'])} - {formatar_moeda(inv['valor_devolvido'])} devolvido"):
-                            st.write(
-                                f"**Investido:** {formatar_moeda(inv['valor_investido'])}")
-                            st.write(
-                                f"**Devolvido:** {formatar_moeda(inv['valor_devolvido'])}")
-                            st.write(
-                                f"**Restante:** {formatar_moeda(inv['valor_investido'] - inv['valor_devolvido'])}")
-                            st.write(
-                                f"**Status:** {'✅ Devolvido' if inv['devolvido'] else '⏳ Pendente'}")
-
-                            if inv['data_devolucao']:
-                                st.write(
-                                    f"**Data de devolução:** {inv['data_devolucao']}")
-
-                            if not inv['devolvido']:
-                                valor_restante = inv['valor_investido'] - \
-                                    inv['valor_devolvido']
-                                valor_devolucao = st.number_input("Valor a devolver", min_value=0.0, max_value=float(
-                                    valor_restante), value=float(valor_restante), format="%.2f", key=f"devolucao_{inv['id']}")
-
-                                if st.button("💵 Registrar Devolução", key=f"devolver_{inv['id']}"):
-                                    try:
-                                        supabase.rpc("registrar_devolucao_investidor_atomic", {
-                                            "p_investidor_id": inv['id'],
-                                            "p_valor_devolucao": round(float(valor_devolucao), 2),
-                                            "p_observacao": None
-                                        }).execute()
-                                        st.success(
-                                            f"✅ Devolução de {formatar_moeda(valor_devolucao)} registrada!")
-                                    except Exception as e:
-                                        st.error(f"Erro ao registrar devolução: {e}")
-                                    time.sleep(1)
-                                    st.rerun()
-                else:
-                    st.info("ℹ️ Nenhum investidor cadastrado")
-
-            with col_inv2:
-                st.write("### ➕ Novo Investidor")
-                nome_investidor = st.text_input(
-                    "Nome do Investidor", key="novo_investidor_nome", placeholder="Ex: João Silva")
-                valor_investido = entrada_monetaria(
-                    "Valor Investido (R$)", "novo_investidor_valor_input", valor_minimo=0.01)
-
-                if st.button("💾 Adicionar Investidor", type="primary", key="adicionar_investidor"):
-                    if nome_investidor.strip() and valor_investido >= 0.01:
-                        supabase.table('investidores').insert({
-                            'nome': nome_investidor.strip(),
-                            'valor_investido': valor_investido,
-                            'valor_devolvido': 0,
-                            'devolvido': False
-                        }).execute()
-                        st.success(
-                            f"✅ {nome_investidor} adicionado com investimento de {formatar_moeda(valor_investido)}!")
-                        time.sleep(1)
-                        st.rerun()
-                    else:
-                        st.error("❌ Preencha todos os campos corretamente")
-        # --- ABA FORNECEDORES ---
-        with abas_admin[2]:
-            st.subheader("📋 Contas a Pagar")
-            response = supabase.table('fornecedor').select(
-                '*').order('pago').order('nome').execute()
-            fornecedores = response.data
-
-            if fornecedores:
-                fornecedores_pagos = [f for f in fornecedores if f['pago']]
-                fornecedores_pendentes = [
-                    f for f in fornecedores if not f['pago']]
-
-                if fornecedores_pendentes:
-                    st.write("### ⏳ Pendentes de Pagamento")
-                    for forn in fornecedores_pendentes:
-                        with st.expander(f"{forn['nome']} - {formatar_moeda(forn['valor'])}", expanded=True):
-                            col_f1, col_f2, col_f3 = st.columns([2, 2, 1])
-
-                            with col_f1:
-                                valor_restante = forn['valor'] - \
-                                    (forn['valor_pago'] or 0)
-                                st.write(
-                                    f"**Valor total:** {formatar_moeda(forn['valor'])}")
-                                st.write(
-                                    f"**Já pago:** {formatar_moeda(forn['valor_pago'] or 0)}")
-                                st.write(
-                                    f"**Restante:** {formatar_moeda(valor_restante)}")
-
-                                historico = obter_historico_pagamentos(
-                                    forn['id'])
-                                if historico:
-                                    st.write("**📋 Histórico de Pagamentos:**")
-                                    for pagamento in historico:
-                                        st.write(
-                                            f"- {formatar_moeda(pagamento['valor_pago'])} ({pagamento['origem_pagamento']}) - {pagamento['data_pagamento']}")
-
-                            with col_f2:
-                                valor_pagamento = st.number_input("Valor a pagar agora", min_value=0.0, max_value=float(
-                                    valor_restante), value=float(valor_restante), format="%.2f", key=f"pagamento_{forn['id']}")
-                                origem_pagamento = st.selectbox("Origem do pagamento:", [
-                                                                "Selecione...", "Dinheiro", "Maquineta", "Conta Bancária", "Transferência", "Outro"], key=f"origem_{forn['id']}")
-                                observacao_pagamento = st.text_input(
-                                    "Observação:", placeholder="Ex: Pagamento parcial", key=f"obs_{forn['id']}")
-
-                            with col_f3:
-                                st.write("")
-                                st.write("")
-                                if st.button("💵 Registrar Pagamento", key=f"pagar_{forn['id']}"):
-                                    if origem_pagamento != "Selecione...":
-                                        sucesso = registrar_pagamento_fornecedor(
-                                            forn['id'], valor_pagamento, origem_pagamento, observacao_pagamento)
-                                        if sucesso:
-                                            st.success(
-                                                f"✅ Pagamento de {formatar_moeda(valor_pagamento)} registrado via {origem_pagamento}!")
-                                            time.sleep(1)
-                                            st.rerun()
-                                    else:
-                                        st.error(
-                                            "❌ Selecione a origem do pagamento")
-
-                            if forn['observacoes']:
-                                st.write(
-                                    f"*Observações:* {forn['observacoes']}")
-
-                if fornecedores_pagos:
-                    st.write("### ✅ Pagas")
-                    for forn in fornecedores_pagos:
-                        with st.expander(f"**{forn['nome']}** - {formatar_moeda(forn['valor'])} - 💰 Pago em {forn['data_pagamento']}"):
-                            historico = obter_historico_pagamentos(forn['id'])
-                            if historico:
-                                st.write("**📊 Detalhes dos Pagamentos:**")
-                                total_pago = 0
-                                for pagamento in historico:
-                                    st.write(
-                                        f"- {formatar_moeda(pagamento['valor_pago'])} via {pagamento['origem_pagamento']} em {pagamento['data_pagamento']}")
-                                    if pagamento['observacao']:
-                                        st.write(
-                                            f"  *Observação:* {pagamento['observacao']}")
-                                    total_pago += pagamento['valor_pago']
-
-                                if total_pago > forn['valor']:
-                                    st.write(
-                                        f"*Valor extra pago: {formatar_moeda(total_pago - forn['valor'])}*")
-                            else:
-                                st.write(
-                                    "Sem histórico de pagamentos detalhado.")
-            else:
-                st.info("ℹ️ Nenhum fornecedor cadastrado")
+            with col_metric4:
+                st.metric("📊 Total Investido", formatar_moeda(
+                    totais['total_investido']))
+                st.metric("💵 Devolvido", formatar_moeda(totais['total_devolvido']))
 
             st.divider()
-            st.subheader("➕ Novo Fornecedor")
-            col_novo1, col_novo2 = st.columns(2)
+            # Abas para os diferentes módulos administrativos
+            abas_admin = st.tabs(
+                ["🏦 Bancário", "🎯 Investimentos",
+                    "📋 Fornecedores", "📊 Relatórios", "🔄 Estornos"]
+            )
 
-            with col_novo1:
-                nome_novo_fornecedor = st.text_input(
-                    "Nome do Fornecedor", key="novo_fornecedor_nome")
-                valor_novo_fornecedor = st.number_input(
-                    "Valor Total", 0.0, step=0.01, format="%.2f", key="novo_fornecedor_valor")
-                observacoes_novo_fornecedor = st.text_area(
-                    "Observações", key="novo_fornecedor_obs")
+            # --- ABA BANCÁRIO ---
+            with abas_admin[0]:
+                st.subheader("🏦 Controle de Conta Bancária")
 
-            with col_novo2:
-                pagamento_inicial = st.number_input(
-                    "Pagamento Inicial (opcional)", 0.0, step=0.01, format="%.2f", key="pagamento_inicial")
-                origem_pagamento_inicial = st.selectbox("Origem do Pagamento Inicial:", [
-                                                        "Selecione...", "Dinheiro", "Maquineta", "Conta Bancária", "Transferência", "Outro"], key="origem_pagamento_inicial")
-                obs_pagamento_inicial = st.text_input(
-                    "Observação do Pagamento:", key="obs_pagamento_inicial")
+                data_selecionada = st.date_input(
+                    "Selecione a data:", datetime.now().date(), key="data_conta_bancaria")
 
-            if st.button("💾 Salvar Novo Fornecedor", key="salvar_novo_fornecedor"):
-                if nome_novo_fornecedor and valor_novo_fornecedor > 0:
-                    if pagamento_inicial < 0 or pagamento_inicial > valor_novo_fornecedor:
-                        st.error("O pagamento inicial deve estar entre zero e o valor total.")
-                    elif pagamento_inicial > 0 and origem_pagamento_inicial == "Selecione...":
-                        st.error("Selecione a origem do pagamento inicial.")
-                    else:
-                        try:
-                            supabase.rpc("criar_fornecedor_com_pagamento_inicial", {
-                                "p_nome": nome_novo_fornecedor.strip(),
-                                "p_valor": round(float(valor_novo_fornecedor), 2),
-                                "p_observacoes": observacoes_novo_fornecedor,
-                                "p_pagamento_inicial": round(float(pagamento_inicial), 2),
-                                "p_origem_pagamento": origem_pagamento_inicial if pagamento_inicial > 0 else None,
-                                "p_observacao_pagamento": obs_pagamento_inicial
-                            }).execute()
-                            st.success("✅ Fornecedor cadastrado!")
+                response = supabase.table('caixa').select(
+                    '*').eq('data', data_selecionada.isoformat()).execute()
+                caixas_do_dia = response.data
+
+                if caixas_do_dia:
+                    st.write(f"**Caixas encontrados para {data_selecionada}:**")
+                    total_conta_dia = sum(
+                        [caixa.get('conta_bancaria', 0) or 0 for caixa in caixas_do_dia])
+
+                    col_bank1, col_bank2 = st.columns(2)
+
+                    with col_bank1:
+                        st.metric("💰 Total em Conta (Dia)",
+                                  formatar_moeda(total_conta_dia))
+                        valor_conta = entrada_monetaria(
+                            "💳 Valor a adicionar à conta bancária", "valor_conta_bancaria", valor_minimo=0.0)
+
+                        if st.button("💾 Adicionar à Conta Bancária", key="add_conta_bancaria"):
+                            valor_por_caixa = valor_conta / \
+                                len(caixas_do_dia) if caixas_do_dia else 0
+                            for caixa in caixas_do_dia:
+                                novo_valor = (
+                                    caixa.get('conta_bancaria', 0) or 0) + valor_por_caixa
+                                supabase.table('caixa').update({'conta_bancaria': novo_valor}).eq(
+                                    'id', caixa['id']).execute()
+                            st.success(
+                                f"✅ Valor de {formatar_moeda(valor_conta)} adicionado à conta bancária!")
                             time.sleep(1)
                             st.rerun()
-                        except Exception as e:
-                            st.error(f"Erro ao cadastrar fornecedor: {e}")
+
+                    with col_bank2:
+                        st.write("**Valores por caixa:**")
+                        for caixa in caixas_do_dia:
+                            st.write(
+                                f"{caixa['nome_funcionario']}: {formatar_moeda(caixa.get('conta_bancaria', 0) or 0)}")
                 else:
-                    st.error("❌ Preencha os campos obrigatórios")
-        # --- ABA RELATÓRIOS ---
-        with abas_admin[3]:
-            st.subheader("📊 Relatórios Detalhados")
-            tab_relatorios = st.tabs(
-                ["Caixa", "Fornecedores", "Investimentos", "Fluxo de Caixa", "Estoque", "Bancário"])
+                    st.warning(
+                        f"Nenhum caixa encontrado para {data_selecionada}. Abra caixas primeiro para adicionar valores bancários.")
 
-            # --- RELATÓRIO DE CAIXA ---
-            with tab_relatorios[0]:
-                st.subheader("📊 Relatório de Caixa")
-                col_filtro1, col_filtro2 = st.columns(2)
-                with col_filtro1:
-                    data_inicio = st.date_input("Data início:", datetime.now(
-                    ).date().replace(day=1), key="data_inicio_caixa")
-                with col_filtro2:
-                    data_fim = st.date_input(
-                        "Data fim:", datetime.now().date(), key="data_fim_caixa")
+            # --- ABA INVESTIMENTOS ---
+            with abas_admin[1]:
+                st.subheader("🎯 Controle de Investimentos")
+                col_inv1, col_inv2 = st.columns(2)
 
-                if st.button("📈 Gerar Relatório de Caixa", key="btn_relatorio_caixa"):
-                    response = supabase.table('caixa').select('*').gte('data', data_inicio.isoformat()).lte(
-                        'data', data_fim.isoformat()).order('data', desc=True).execute()
-                    caixas = response.data
+                with col_inv1:
+                    st.write("### 👥 Investidores")
+                    response = supabase.table('investidores').select(
+                        'nome, valor_investido, valor_devolvido').execute()
+                    investidores_data = response.data
 
-                    if caixas:
-                        df_caixa = pd.DataFrame(caixas)
-                        df_caixa["Total"] = df_caixa["dinheiro"] + \
-                            df_caixa["maquineta"] - df_caixa["retiradas"]
-                        df_caixa["Total Geral"] = df_caixa["Total"] + \
-                            df_caixa["conta_bancaria"]
+                    if investidores_data:
+                        df_investidores = pd.DataFrame(investidores_data)
+                        totais_investidores = df_investidores.groupby('nome').agg(
+                            {'valor_investido': 'sum', 'valor_devolvido': 'sum'}).reset_index()
 
-                        for col in ['dinheiro', 'maquineta', 'retiradas', 'conta_bancaria', 'Total', 'Total Geral']:
-                            df_caixa[col] = df_caixa[col].apply(formatar_moeda)
+                        st.write("**📊 Totais por Investidor:**")
+                        for _, total in totais_investidores.iterrows():
+                            nome = total['nome']
+                            total_investido = total['valor_investido']
+                            total_devolvido = total['valor_devolvido']
+                            restante = total_investido - total_devolvido
 
-                        st.dataframe(df_caixa[['data', 'nome_funcionario', 'hora_abertura', 'hora_fechamento', 'dinheiro', 'maquineta',
-                                     'retiradas', 'conta_bancaria', 'Total', 'Total Geral']], use_container_width=True, height=400)
+                            col_total1, col_total2, col_total3 = st.columns(3)
+                            with col_total1:
+                                st.metric(f"💰 {nome}", formatar_moeda(
+                                    total_investido))
+                            with col_total2:
+                                st.metric("💵 Devolvido",
+                                          formatar_moeda(total_devolvido))
+                            with col_total3:
+                                st.metric("⏳ Restante", formatar_moeda(restante))
 
-                        st.subheader("📈 Estatísticas")
-                        col_stat1, col_stat2, col_stat3, col_stat4 = st.columns(
-                            4)
+                        st.divider()
+                        response = supabase.table('investidores').select(
+                            '*').order('nome').order('id').execute()
+                        investidores = response.data
 
-                        with col_stat1:
-                            total_dinheiro = sum(
-                                [float(c['dinheiro'] or 0) for c in caixas])
-                            st.metric("💵 Total Dinheiro",
-                                      formatar_moeda(total_dinheiro))
+                        st.write("**📋 Investimentos Individuais:**")
+                        for inv in investidores:
+                            with st.expander(f"{inv['nome']} - {formatar_moeda(inv['valor_investido'])} - {formatar_moeda(inv['valor_devolvido'])} devolvido"):
+                                st.write(
+                                    f"**Investido:** {formatar_moeda(inv['valor_investido'])}")
+                                st.write(
+                                    f"**Devolvido:** {formatar_moeda(inv['valor_devolvido'])}")
+                                st.write(
+                                    f"**Restante:** {formatar_moeda(inv['valor_investido'] - inv['valor_devolvido'])}")
+                                st.write(
+                                    f"**Status:** {'✅ Devolvido' if inv['devolvido'] else '⏳ Pendente'}")
 
-                        with col_stat2:
-                            total_maquineta = sum(
-                                [float(c['maquineta'] or 0) for c in caixas])
-                            st.metric("💳 Total Maquineta",
-                                      formatar_moeda(total_maquineta))
+                                if inv['data_devolucao']:
+                                    st.write(
+                                        f"**Data de devolução:** {inv['data_devolucao']}")
 
-                        with col_stat3:
-                            total_retiradas = sum(
-                                [float(c['retiradas'] or 0) for c in caixas])
-                            st.metric("↗️ Total Retiradas",
-                                      formatar_moeda(total_retiradas))
+                                if not inv['devolvido']:
+                                    valor_restante = inv['valor_investido'] - \
+                                        inv['valor_devolvido']
+                                    valor_devolucao = st.number_input("Valor a devolver", min_value=0.0, max_value=float(
+                                        valor_restante), value=float(valor_restante), format="%.2f", key=f"devolucao_{inv['id']}")
 
-                        with col_stat4:
-                            total_bancario = sum(
-                                [float(c['conta_bancaria'] or 0) for c in caixas])
-                            st.metric("🏦 Total Bancário",
-                                      formatar_moeda(total_bancario))
-
-                        df_caixa["Data"] = pd.to_datetime(df_caixa["data"])
-                        df_diario = df_caixa.groupby(
-                            "Data")["Total"].sum().reset_index()
-                        st.line_chart(df_diario, x="Data",
-                                      y="Total", height=300)
+                                    if st.button("💵 Registrar Devolução", key=f"devolver_{inv['id']}"):
+                                        try:
+                                            supabase.rpc("registrar_devolucao_investidor_atomic", {
+                                                "p_investidor_id": inv['id'],
+                                                "p_valor_devolucao": round(float(valor_devolucao), 2),
+                                                "p_observacao": None
+                                            }).execute()
+                                            st.success(
+                                                f"✅ Devolução de {formatar_moeda(valor_devolucao)} registrada!")
+                                        except Exception as e:
+                                            st.error(f"Erro ao registrar devolução: {e}")
+                                        time.sleep(1)
+                                        st.rerun()
                     else:
-                        st.info(
-                            "ℹ️ Nenhum caixa encontrado para o período selecionado")
+                        st.info("ℹ️ Nenhum investidor cadastrado")
 
-            # --- RELATÓRIO DE FORNECEDORES ---
-            with tab_relatorios[1]:
-                st.subheader("📋 Relatório de Fornecedores")
-                response = supabase.table('fornecedor').select('*').execute()
+                with col_inv2:
+                    st.write("### ➕ Novo Investidor")
+                    nome_investidor = st.text_input(
+                        "Nome do Investidor", key="novo_investidor_nome", placeholder="Ex: João Silva")
+                    valor_investido = entrada_monetaria(
+                        "Valor Investido (R$)", "novo_investidor_valor_input", valor_minimo=0.01)
+
+                    if st.button("💾 Adicionar Investidor", type="primary", key="adicionar_investidor"):
+                        if nome_investidor.strip() and valor_investido >= 0.01:
+                            supabase.table('investidores').insert({
+                                'nome': nome_investidor.strip(),
+                                'valor_investido': valor_investido,
+                                'valor_devolvido': 0,
+                                'devolvido': False
+                            }).execute()
+                            st.success(
+                                f"✅ {nome_investidor} adicionado com investimento de {formatar_moeda(valor_investido)}!")
+                            time.sleep(1)
+                            st.rerun()
+                        else:
+                            st.error("❌ Preencha todos os campos corretamente")
+            # --- ABA FORNECEDORES ---
+            with abas_admin[2]:
+                st.subheader("📋 Contas a Pagar")
+                response = supabase.table('fornecedor').select(
+                    '*').order('pago').order('nome').execute()
                 fornecedores = response.data
 
                 if fornecedores:
-                    fornecedores_completo = []
-                    for forn in fornecedores:
-                        historico = obter_historico_pagamentos(forn['id'])
-                        forn['historico_pagamentos'] = historico
-                        fornecedores_completo.append(forn)
+                    fornecedores_pagos = [f for f in fornecedores if f['pago']]
+                    fornecedores_pendentes = [
+                        f for f in fornecedores if not f['pago']]
 
-                    df_fornecedores = pd.DataFrame(fornecedores_completo)
-                    df_fornecedores["Restante"] = df_fornecedores["valor"] - \
-                        df_fornecedores["valor_pago"]
+                    if fornecedores_pendentes:
+                        st.write("### ⏳ Pendentes de Pagamento")
+                        for forn in fornecedores_pendentes:
+                            with st.expander(f"{forn['nome']} - {formatar_moeda(forn['valor'])}", expanded=True):
+                                col_f1, col_f2, col_f3 = st.columns([2, 2, 1])
 
-                    for col in ['valor', 'valor_pago', 'Restante']:
-                        df_fornecedores[col] = df_fornecedores[col].apply(
-                            formatar_moeda)
+                                with col_f1:
+                                    valor_restante = forn['valor'] - \
+                                        (forn['valor_pago'] or 0)
+                                    st.write(
+                                        f"**Valor total:** {formatar_moeda(forn['valor'])}")
+                                    st.write(
+                                        f"**Já pago:** {formatar_moeda(forn['valor_pago'] or 0)}")
+                                    st.write(
+                                        f"**Restante:** {formatar_moeda(valor_restante)}")
 
-                    st.dataframe(df_fornecedores[['nome', 'valor', 'valor_pago', 'Restante',
-                                 'pago', 'data_pagamento']], use_container_width=True, height=400)
+                                    historico = obter_historico_pagamentos(
+                                        forn['id'])
+                                    if historico:
+                                        st.write("**📋 Histórico de Pagamentos:**")
+                                        for pagamento in historico:
+                                            st.write(
+                                                f"- {formatar_moeda(pagamento['valor_pago'])} ({pagamento['origem_pagamento']}) - {pagamento['data_pagamento']}")
 
-                    st.subheader("📊 Estatísticas de Pagamentos por Origem")
-                    todas_origens = []
-                    for forn in fornecedores_completo:
-                        for pagamento in forn.get('historico_pagamentos', []):
-                            todas_origens.append(pagamento)
+                                with col_f2:
+                                    valor_pagamento = st.number_input("Valor a pagar agora", min_value=0.0, max_value=float(
+                                        valor_restante), value=float(valor_restante), format="%.2f", key=f"pagamento_{forn['id']}")
+                                    origem_pagamento = st.selectbox("Origem do pagamento:", [
+                                                                    "Selecione...", "Dinheiro", "Maquineta", "Conta Bancária", "Transferência", "Outro"], key=f"origem_{forn['id']}")
+                                    observacao_pagamento = st.text_input(
+                                        "Observação:", placeholder="Ex: Pagamento parcial", key=f"obs_{forn['id']}")
 
-                    if todas_origens:
-                        df_origens = pd.DataFrame(todas_origens)
-                        total_por_origem = df_origens.groupby('origem_pagamento')[
-                            'valor_pago'].sum().reset_index()
+                                with col_f3:
+                                    st.write("")
+                                    st.write("")
+                                    if st.button("💵 Registrar Pagamento", key=f"pagar_{forn['id']}"):
+                                        if origem_pagamento != "Selecione...":
+                                            sucesso = registrar_pagamento_fornecedor(
+                                                forn['id'], valor_pagamento, origem_pagamento, observacao_pagamento)
+                                            if sucesso:
+                                                st.success(
+                                                    f"✅ Pagamento de {formatar_moeda(valor_pagamento)} registrado via {origem_pagamento}!")
+                                                time.sleep(1)
+                                                st.rerun()
+                                        else:
+                                            st.error(
+                                                "❌ Selecione a origem do pagamento")
 
-                        col_orig1, col_orig2 = st.columns(2)
+                                if forn['observacoes']:
+                                    st.write(
+                                        f"*Observações:* {forn['observacoes']}")
 
-                        with col_orig1:
-                            st.write("**💰 Total Pago por Origem:**")
-                            for _, origem in total_por_origem.iterrows():
-                                st.write(
-                                    f"- {origem['origem_pagamento']}: {formatar_moeda(origem['valor_pago'])}")
+                    if fornecedores_pagos:
+                        st.write("### ✅ Pagas")
+                        for forn in fornecedores_pagos:
+                            with st.expander(f"**{forn['nome']}** - {formatar_moeda(forn['valor'])} - 💰 Pago em {forn['data_pagamento']}"):
+                                historico = obter_historico_pagamentos(forn['id'])
+                                if historico:
+                                    st.write("**📊 Detalhes dos Pagamentos:**")
+                                    total_pago = 0
+                                    for pagamento in historico:
+                                        st.write(
+                                            f"- {formatar_moeda(pagamento['valor_pago'])} via {pagamento['origem_pagamento']} em {pagamento['data_pagamento']}")
+                                        if pagamento['observacao']:
+                                            st.write(
+                                                f"  *Observação:* {pagamento['observacao']}")
+                                        total_pago += pagamento['valor_pago']
 
-                        with col_orig2:
-                            st.bar_chart(total_por_origem.set_index(
-                                'origem_pagamento'))
-                    else:
-                        st.info("ℹ️ Nenhum pagamento registrado com origem")
+                                    if total_pago > forn['valor']:
+                                        st.write(
+                                            f"*Valor extra pago: {formatar_moeda(total_pago - forn['valor'])}*")
+                                else:
+                                    st.write(
+                                        "Sem histórico de pagamentos detalhado.")
                 else:
                     st.info("ℹ️ Nenhum fornecedor cadastrado")
-            # --- RELATÓRIO DE INVESTIMENTOS ---
-            with tab_relatorios[2]:
-                st.subheader("📊 Relatório de Investimentos")
-                response = supabase.table('investidores').select('*').execute()
-                investidores_data = response.data
 
-                if investidores_data:
-                    df_investidores = pd.DataFrame(investidores_data)
-                    df_investidores["Restante"] = df_investidores["valor_investido"] - \
-                        df_investidores["valor_devolvido"]
-                    df_investidores["% Devolvido"] = (
-                        df_investidores["valor_devolvido"] / df_investidores["valor_investido"]) * 100
+                st.divider()
+                st.subheader("➕ Novo Fornecedor")
+                col_novo1, col_novo2 = st.columns(2)
 
-                    for col in ['valor_investido', 'valor_devolvido', 'Restante']:
-                        df_investidores[col] = df_investidores[col].apply(
-                            formatar_moeda)
+                with col_novo1:
+                    nome_novo_fornecedor = st.text_input(
+                        "Nome do Fornecedor", key="novo_fornecedor_nome")
+                    valor_novo_fornecedor = st.number_input(
+                        "Valor Total", 0.0, step=0.01, format="%.2f", key="novo_fornecedor_valor")
+                    observacoes_novo_fornecedor = st.text_area(
+                        "Observações", key="novo_fornecedor_obs")
 
-                    df_investidores["% Devolvido"] = df_investidores["% Devolvido"].round(
-                        2).astype(str) + "%"
+                with col_novo2:
+                    pagamento_inicial = st.number_input(
+                        "Pagamento Inicial (opcional)", 0.0, step=0.01, format="%.2f", key="pagamento_inicial")
+                    origem_pagamento_inicial = st.selectbox("Origem do Pagamento Inicial:", [
+                                                            "Selecione...", "Dinheiro", "Maquineta", "Conta Bancária", "Transferência", "Outro"], key="origem_pagamento_inicial")
+                    obs_pagamento_inicial = st.text_input(
+                        "Observação do Pagamento:", key="obs_pagamento_inicial")
 
-                    st.dataframe(df_investidores,
-                                 use_container_width=True, height=400)
-
-                    st.subheader("📈 Estatísticas de Investimentos")
-                    col_istat1, col_istat2, col_istat3, col_istat4 = st.columns(
-                        4)
-
-                    with col_istat1:
-                        total_investido = sum(
-                            [i['valor_investido'] for i in investidores_data])
-                        st.metric("💰 Total Investido",
-                                  formatar_moeda(total_investido))
-
-                    with col_istat2:
-                        total_devolvido = sum(
-                            [i['valor_devolvido'] for i in investidores_data])
-                        st.metric("💵 Devolvido",
-                                  formatar_moeda(total_devolvido))
-
-                    with col_istat3:
-                        total_restante = total_investido - total_devolvido
-                        st.metric("⏳ A Devolver",
-                                  formatar_moeda(total_restante))
-
-                    with col_istat4:
-                        percentual = (
-                            total_devolvido / total_investido * 100) if total_investido > 0 else 0
-                        st.metric("📊 % Devolvido", f"{percentual:.2f}%")
-
-         # Gráfico de barras para status de devolução
-                    # Verificar se a coluna existe antes de acessar
-                    if "devolvido" in df_investidores.columns:
-                        status_devolucao = df_investidores["devolvido"].value_counts(
-                        )
+                if st.button("💾 Salvar Novo Fornecedor", key="salvar_novo_fornecedor"):
+                    if nome_novo_fornecedor and valor_novo_fornecedor > 0:
+                        if pagamento_inicial < 0 or pagamento_inicial > valor_novo_fornecedor:
+                            st.error("O pagamento inicial deve estar entre zero e o valor total.")
+                        elif pagamento_inicial > 0 and origem_pagamento_inicial == "Selecione...":
+                            st.error("Selecione a origem do pagamento inicial.")
+                        else:
+                            try:
+                                supabase.rpc("criar_fornecedor_com_pagamento_inicial", {
+                                    "p_nome": nome_novo_fornecedor.strip(),
+                                    "p_valor": round(float(valor_novo_fornecedor), 2),
+                                    "p_observacoes": observacoes_novo_fornecedor,
+                                    "p_pagamento_inicial": round(float(pagamento_inicial), 2),
+                                    "p_origem_pagamento": origem_pagamento_inicial if pagamento_inicial > 0 else None,
+                                    "p_observacao_pagamento": obs_pagamento_inicial
+                                }).execute()
+                                st.success("✅ Fornecedor cadastrado!")
+                                time.sleep(1)
+                                st.rerun()
+                            except Exception as e:
+                                st.error(f"Erro ao cadastrar fornecedor: {e}")
                     else:
-                        st.error(
-                            "Coluna 'devolvido' não encontrada. Colunas disponíveis:")
-                        st.write(df_investidores.columns.tolist())
-                        status_devolucao = pd.Series()  # série vazia para evitar erro
+                        st.error("❌ Preencha os campos obrigatórios")
+            # --- ABA RELATÓRIOS ---
+            with abas_admin[3]:
+                st.subheader("📊 Relatórios Detalhados")
+                tab_relatorios = st.tabs(
+                    ["Caixa", "Fornecedores", "Investimentos", "Fluxo de Caixa", "Estoque", "Bancário"])
 
-                    if not status_devolucao.empty:
-                        status_devolucao.index = status_devolucao.index.map(
-                            {True: 'Devolvido', False: 'Pendente'})
-                        st.bar_chart(status_devolucao)
-                else:
-                    st.info("ℹ️ Nenhum investidor cadastrado")
+                # --- RELATÓRIO DE CAIXA ---
+                with tab_relatorios[0]:
+                    st.subheader("📊 Relatório de Caixa")
+                    col_filtro1, col_filtro2 = st.columns(2)
+                    with col_filtro1:
+                        data_inicio = st.date_input("Data início:", datetime.now(
+                        ).date().replace(day=1), key="data_inicio_caixa")
+                    with col_filtro2:
+                        data_fim = st.date_input(
+                            "Data fim:", datetime.now().date(), key="data_fim_caixa")
 
-            # --- RELATÓRIO DE FLUXO DE CAIXA ---
-            with tab_relatorios[3]:
-                st.subheader("📈 Fluxo de Caixa Consolidado")
-                col_periodo1, col_periodo2 = st.columns(2)
-                with col_periodo1:
-                    data_inicio_fluxo = st.date_input(
-                        "Data início:", datetime.now().date().replace(day=1), key="data_inicio_fluxo")
-                with col_periodo2:
-                    data_fim_fluxo = st.date_input(
-                        "Data fim:", datetime.now().date(), key="data_fim_fluxo")
+                    if st.button("📈 Gerar Relatório de Caixa", key="btn_relatorio_caixa"):
+                        response = supabase.table('caixa').select('*').gte('data', data_inicio.isoformat()).lte(
+                            'data', data_fim.isoformat()).order('data', desc=True).execute()
+                        caixas = response.data
 
-                if st.button("📊 Gerar Fluxo de Caixa", key="btn_fluxo_caixa"):
-                    response_caixa = supabase.table('caixa').select(
-                        '*').gte('data', data_inicio_fluxo.isoformat()).lte('data', data_fim_fluxo.isoformat()).execute()
-                    caixas_periodo = response_caixa.data
+                        if caixas:
+                            df_caixa = pd.DataFrame(caixas)
+                            df_caixa["Total"] = df_caixa["dinheiro"] + \
+                                df_caixa["maquineta"] - df_caixa["retiradas"]
+                            df_caixa["Total Geral"] = df_caixa["Total"] + \
+                                df_caixa["conta_bancaria"]
 
-                    totais = calcular_totais()
+                            for col in ['dinheiro', 'maquineta', 'retiradas', 'conta_bancaria', 'Total', 'Total Geral']:
+                                df_caixa[col] = df_caixa[col].apply(formatar_moeda)
 
-                    st.subheader("💰 Situação Financeira")
-                    col_fluxo1, col_fluxo2, col_fluxo3, col_fluxo4 = st.columns(
-                        4)
+                            st.dataframe(df_caixa[['data', 'nome_funcionario', 'hora_abertura', 'hora_fechamento', 'dinheiro', 'maquineta',
+                                         'retiradas', 'conta_bancaria', 'Total', 'Total Geral']], use_container_width=True, height=400)
 
-                    with col_fluxo1:
-                        st.metric("Entradas Caixa", formatar_moeda(
-                            totais['total_caixa']))
-                        st.metric("🏦 Conta Bancária", formatar_moeda(
-                            totais['total_conta_bancaria']))
+                            st.subheader("📈 Estatísticas")
+                            col_stat1, col_stat2, col_stat3, col_stat4 = st.columns(
+                                4)
 
-                    with col_fluxo2:
-                        st.metric("Saídas (Pagas)", formatar_moeda(
-                            totais['total_pago'] + totais['total_devolvido']))
-                        st.metric("Obrigações Pendentes", formatar_moeda(
-                            totais['total_a_pagar'] + totais['total_a_devolver']))
+                            with col_stat1:
+                                total_dinheiro = sum(
+                                    [float(c['dinheiro'] or 0) for c in caixas])
+                                st.metric("💵 Total Dinheiro",
+                                          formatar_moeda(total_dinheiro))
 
-                    with col_fluxo3:
-                        st.metric("Saldo Disponível", formatar_moeda(
-                            totais['saldo_disponivel']))
-                        disponivel_apos_obrigacoes = totais['saldo_disponivel'] - \
-                            totais['total_a_pagar'] - \
-                            totais['total_a_devolver']
-                        st.metric("Saldo Final Projetado", formatar_moeda(
-                            disponivel_apos_obrigacoes), delta=formatar_moeda(disponivel_apos_obrigacoes))
+                            with col_stat2:
+                                total_maquineta = sum(
+                                    [float(c['maquineta'] or 0) for c in caixas])
+                                st.metric("💳 Total Maquineta",
+                                          formatar_moeda(total_maquineta))
 
-                    with col_fluxo4:
-                        if caixas_periodo:
-                            df_fluxo = pd.DataFrame(caixas_periodo)
-                            df_fluxo['data'] = pd.to_datetime(df_fluxo['data'])
-                            df_fluxo['total_dia'] = df_fluxo['dinheiro'] + \
-                                df_fluxo['maquineta'] - df_fluxo['retiradas']
-                            fluxo_medio = df_fluxo['total_dia'].mean()
-                            st.metric("📊 Fluxo Médio Diário",
-                                      formatar_moeda(fluxo_medio))
+                            with col_stat3:
+                                total_retiradas = sum(
+                                    [float(c['retiradas'] or 0) for c in caixas])
+                                st.metric("↗️ Total Retiradas",
+                                          formatar_moeda(total_retiradas))
 
-                            if fluxo_medio > 0 and (totais['total_a_pagar'] + totais['total_a_devolver']) > 0:
-                                dias_zerar = (
-                                    totais['total_a_pagar'] + totais['total_a_devolver']) / fluxo_medio
-                                st.metric(
-                                    "⏳ Dias para Zerar Obrigações", f"{dias_zerar:.1f}")
+                            with col_stat4:
+                                total_bancario = sum(
+                                    [float(c['conta_bancaria'] or 0) for c in caixas])
+                                st.metric("🏦 Total Bancário",
+                                          formatar_moeda(total_bancario))
 
-                    st.subheader("🔮 Projeção Financeira")
-                    col_proj1, col_proj2 = st.columns(2)
+                            df_caixa["Data"] = pd.to_datetime(df_caixa["data"])
+                            df_diario = df_caixa.groupby(
+                                "Data")["Total"].sum().reset_index()
+                            st.line_chart(df_diario, x="Data",
+                                          y="Total", height=300)
+                        else:
+                            st.info(
+                                "ℹ️ Nenhum caixa encontrado para o período selecionado")
 
-                    with col_proj1:
-                        st.info(f"""
-                        **Situação atual:**
-                        - 💰 Disponível: {formatar_moeda(totais['saldo_disponivel'])}
-                        - ⏳ A pagar (fornecedores): {formatar_moeda(totais['total_a_pagar'])}
-                        - 🎯 A devolver (investidores): {formatar_moeda(totais['total_a_devolver'])}
-                        - 📊 Saldo final projetado: {formatar_moeda(totais['saldo_disponivel'] - totais['total_a_pagar'] - totais['total_a_devolver'])}
-                        """)
+                # --- RELATÓRIO DE FORNECEDORES ---
+                with tab_relatorios[1]:
+                    st.subheader("📋 Relatório de Fornecedores")
+                    response = supabase.table('fornecedor').select('*').execute()
+                    fornecedores = response.data
 
-                    with col_proj2:
-                        st.warning(f"""
-                        **Recomendações:**
-                        - {'✅ Saldo positivo' if totais['saldo_disponivel'] > 0 else '⚠️ Saldo negativo'}
-                        - {'✅ Obrigações cobertas' if totais['saldo_disponivel'] >= (totais['total_a_pagar'] + totais['total_a_devolver']) else '⚠️ Obrigações não cobertas'}
-                        - {'✅ Fluxo saudável' if disponivel_apos_obrigacoes > 0 else '⚠️ Atenção ao fluxo'}
-                        """)
+                    if fornecedores:
+                        fornecedores_completo = []
+                        for forn in fornecedores:
+                            historico = obter_historico_pagamentos(forn['id'])
+                            forn['historico_pagamentos'] = historico
+                            fornecedores_completo.append(forn)
 
-                    if caixas_periodo:
-                        st.subheader("📊 Composição do Fluxo")
-                        composicao_data = {
-                            'Categoria': ['Dinheiro', 'Maquineta', 'Bancário', 'Retiradas'],
-                            'Valor': [
-                                sum([c['dinheiro'] or 0 for c in caixas_periodo]),
-                                sum([c['maquineta'] or 0 for c in caixas_periodo]),
-                                sum([c['conta_bancaria']
-                                    or 0 for c in caixas_periodo]),
-                                sum([c['retiradas'] or 0 for c in caixas_periodo]) * -1
-                            ]
-                        }
-                        df_composicao = pd.DataFrame(composicao_data)
-                        st.bar_chart(df_composicao.set_index('Categoria'))
+                        df_fornecedores = pd.DataFrame(fornecedores_completo)
+                        df_fornecedores["Restante"] = df_fornecedores["valor"] - \
+                            df_fornecedores["valor_pago"]
 
-            # --- RELATÓRIO DE ESTOQUE ---
-            with tab_relatorios[4]:
-                st.subheader("📦 Relatório de Estoque por Caixa")
-                modo_visualizacao = st.radio("Modo de visualização:", [
-                                             "Por Caixa", "Por Produto", "Por Data"], horizontal=True, key="modo_estoque")
+                        for col in ['valor', 'valor_pago', 'Restante']:
+                            df_fornecedores[col] = df_fornecedores[col].apply(
+                                formatar_moeda)
 
-                if modo_visualizacao == "Por Caixa":
-                    st.write("### 📊 Estoque Organizado por Caixa")
-                    caixas_com_estoque = buscar_caixas_com_estoque()
+                        st.dataframe(df_fornecedores[['nome', 'valor', 'valor_pago', 'Restante',
+                                     'pago', 'data_pagamento']], use_container_width=True, height=400)
 
-                    if caixas_com_estoque:
-                        for caixa in caixas_com_estoque:
-                            with st.expander(f"📦 Caixa {caixa['data']} - {caixa['nome_funcionario']} - {caixa['total_itens']} itens"):
-                                col_caixa1, col_caixa2, col_caixa3 = st.columns([
-                                                                                2, 1, 1])
+                        st.subheader("📊 Estatísticas de Pagamentos por Origem")
+                        todas_origens = []
+                        for forn in fornecedores_completo:
+                            for pagamento in forn.get('historico_pagamentos', []):
+                                todas_origens.append(pagamento)
 
-                                with col_caixa1:
-                                    st.write(f"**Data:** {caixa['data']}")
+                        if todas_origens:
+                            df_origens = pd.DataFrame(todas_origens)
+                            total_por_origem = df_origens.groupby('origem_pagamento')[
+                                'valor_pago'].sum().reset_index()
+
+                            col_orig1, col_orig2 = st.columns(2)
+
+                            with col_orig1:
+                                st.write("**💰 Total Pago por Origem:**")
+                                for _, origem in total_por_origem.iterrows():
                                     st.write(
-                                        f"**Funcionária:** {caixa['nome_funcionario']}")
-                                    st.write(
-                                        f"**Total de itens:** {caixa['total_itens']}")
-                                    st.write(
-                                        f"**Horário:** {caixa['hora_abertura']} - {caixa['hora_fechamento']}")
+                                        f"- {origem['origem_pagamento']}: {formatar_moeda(origem['valor_pago'])}")
 
-                                with col_caixa2:
-                                    total_caixa = (
-                                        caixa['dinheiro'] or 0) + (caixa['maquineta'] or 0) - (caixa['retiradas'] or 0)
-                                    st.metric("💰 Total Caixa",
-                                              formatar_moeda(total_caixa))
+                            with col_orig2:
+                                st.bar_chart(total_por_origem.set_index(
+                                    'origem_pagamento'))
+                        else:
+                            st.info("ℹ️ Nenhum pagamento registrado com origem")
+                    else:
+                        st.info("ℹ️ Nenhum fornecedor cadastrado")
+                # --- RELATÓRIO DE INVESTIMENTOS ---
+                with tab_relatorios[2]:
+                    st.subheader("📊 Relatório de Investimentos")
+                    response = supabase.table('investidores').select('*').execute()
+                    investidores_data = response.data
 
-                                with col_caixa3:
+                    if investidores_data:
+                        df_investidores = pd.DataFrame(investidores_data)
+                        df_investidores["Restante"] = df_investidores["valor_investido"] - \
+                            df_investidores["valor_devolvido"]
+                        df_investidores["% Devolvido"] = (
+                            df_investidores["valor_devolvido"] / df_investidores["valor_investido"]) * 100
+
+                        for col in ['valor_investido', 'valor_devolvido', 'Restante']:
+                            df_investidores[col] = df_investidores[col].apply(
+                                formatar_moeda)
+
+                        df_investidores["% Devolvido"] = df_investidores["% Devolvido"].round(
+                            2).astype(str) + "%"
+
+                        st.dataframe(df_investidores,
+                                     use_container_width=True, height=400)
+
+                        st.subheader("📈 Estatísticas de Investimentos")
+                        col_istat1, col_istat2, col_istat3, col_istat4 = st.columns(
+                            4)
+
+                        with col_istat1:
+                            total_investido = sum(
+                                [i['valor_investido'] for i in investidores_data])
+                            st.metric("💰 Total Investido",
+                                      formatar_moeda(total_investido))
+
+                        with col_istat2:
+                            total_devolvido = sum(
+                                [i['valor_devolvido'] for i in investidores_data])
+                            st.metric("💵 Devolvido",
+                                      formatar_moeda(total_devolvido))
+
+                        with col_istat3:
+                            total_restante = total_investido - total_devolvido
+                            st.metric("⏳ A Devolver",
+                                      formatar_moeda(total_restante))
+
+                        with col_istat4:
+                            percentual = (
+                                total_devolvido / total_investido * 100) if total_investido > 0 else 0
+                            st.metric("📊 % Devolvido", f"{percentual:.2f}%")
+
+             # Gráfico de barras para status de devolução
+                        # Verificar se a coluna existe antes de acessar
+                        if "devolvido" in df_investidores.columns:
+                            status_devolucao = df_investidores["devolvido"].value_counts(
+                            )
+                        else:
+                            st.error(
+                                "Coluna 'devolvido' não encontrada. Colunas disponíveis:")
+                            st.write(df_investidores.columns.tolist())
+                            status_devolucao = pd.Series()  # série vazia para evitar erro
+
+                        if not status_devolucao.empty:
+                            status_devolucao.index = status_devolucao.index.map(
+                                {True: 'Devolvido', False: 'Pendente'})
+                            st.bar_chart(status_devolucao)
+                    else:
+                        st.info("ℹ️ Nenhum investidor cadastrado")
+
+                # --- RELATÓRIO DE FLUXO DE CAIXA ---
+                with tab_relatorios[3]:
+                    st.subheader("📈 Fluxo de Caixa Consolidado")
+                    col_periodo1, col_periodo2 = st.columns(2)
+                    with col_periodo1:
+                        data_inicio_fluxo = st.date_input(
+                            "Data início:", datetime.now().date().replace(day=1), key="data_inicio_fluxo")
+                    with col_periodo2:
+                        data_fim_fluxo = st.date_input(
+                            "Data fim:", datetime.now().date(), key="data_fim_fluxo")
+
+                    if st.button("📊 Gerar Fluxo de Caixa", key="btn_fluxo_caixa"):
+                        response_caixa = supabase.table('caixa').select(
+                            '*').gte('data', data_inicio_fluxo.isoformat()).lte('data', data_fim_fluxo.isoformat()).execute()
+                        caixas_periodo = response_caixa.data
+
+                        totais = calcular_totais()
+
+                        st.subheader("💰 Situação Financeira")
+                        col_fluxo1, col_fluxo2, col_fluxo3, col_fluxo4 = st.columns(
+                            4)
+
+                        with col_fluxo1:
+                            st.metric("Entradas Caixa", formatar_moeda(
+                                totais['total_caixa']))
+                            st.metric("🏦 Conta Bancária", formatar_moeda(
+                                totais['total_conta_bancaria']))
+
+                        with col_fluxo2:
+                            st.metric("Saídas (Pagas)", formatar_moeda(
+                                totais['total_pago'] + totais['total_devolvido']))
+                            st.metric("Obrigações Pendentes", formatar_moeda(
+                                totais['total_a_pagar'] + totais['total_a_devolver']))
+
+                        with col_fluxo3:
+                            st.metric("Saldo Disponível", formatar_moeda(
+                                totais['saldo_disponivel']))
+                            disponivel_apos_obrigacoes = totais['saldo_disponivel'] - \
+                                totais['total_a_pagar'] - \
+                                totais['total_a_devolver']
+                            st.metric("Saldo Final Projetado", formatar_moeda(
+                                disponivel_apos_obrigacoes), delta=formatar_moeda(disponivel_apos_obrigacoes))
+
+                        with col_fluxo4:
+                            if caixas_periodo:
+                                df_fluxo = pd.DataFrame(caixas_periodo)
+                                df_fluxo['data'] = pd.to_datetime(df_fluxo['data'])
+                                df_fluxo['total_dia'] = df_fluxo['dinheiro'] + \
+                                    df_fluxo['maquineta'] - df_fluxo['retiradas']
+                                fluxo_medio = df_fluxo['total_dia'].mean()
+                                st.metric("📊 Fluxo Médio Diário",
+                                          formatar_moeda(fluxo_medio))
+
+                                if fluxo_medio > 0 and (totais['total_a_pagar'] + totais['total_a_devolver']) > 0:
+                                    dias_zerar = (
+                                        totais['total_a_pagar'] + totais['total_a_devolver']) / fluxo_medio
                                     st.metric(
-                                        "📦 Itens/Venda", f"R$ {total_caixa/caixa['total_itens']:.2f}" if caixa['total_itens'] > 0 else "N/A")
+                                        "⏳ Dias para Zerar Obrigações", f"{dias_zerar:.1f}")
 
-                                st.write("**📋 Itens do Estoque:**")
-                                df_estoque = pd.DataFrame(
-                                    caixa['itens_estoque'])
-                                st.dataframe(df_estoque[['produto', 'quantidade', 'responsavel']],
-                                             use_container_width=True, height=200)
+                        st.subheader("🔮 Projeção Financeira")
+                        col_proj1, col_proj2 = st.columns(2)
 
-                                if len(caixa['itens_estoque']) > 1:
-                                    st.write("**📊 Distribuição de Produtos:**")
-                                    df_produtos = pd.DataFrame(
+                        with col_proj1:
+                            st.info(f"""
+                            **Situação atual:**
+                            - 💰 Disponível: {formatar_moeda(totais['saldo_disponivel'])}
+                            - ⏳ A pagar (fornecedores): {formatar_moeda(totais['total_a_pagar'])}
+                            - 🎯 A devolver (investidores): {formatar_moeda(totais['total_a_devolver'])}
+                            - 📊 Saldo final projetado: {formatar_moeda(totais['saldo_disponivel'] - totais['total_a_pagar'] - totais['total_a_devolver'])}
+                            """)
+
+                        with col_proj2:
+                            st.warning(f"""
+                            **Recomendações:**
+                            - {'✅ Saldo positivo' if totais['saldo_disponivel'] > 0 else '⚠️ Saldo negativo'}
+                            - {'✅ Obrigações cobertas' if totais['saldo_disponivel'] >= (totais['total_a_pagar'] + totais['total_a_devolver']) else '⚠️ Obrigações não cobertas'}
+                            - {'✅ Fluxo saudável' if disponivel_apos_obrigacoes > 0 else '⚠️ Atenção ao fluxo'}
+                            """)
+
+                        if caixas_periodo:
+                            st.subheader("📊 Composição do Fluxo")
+                            composicao_data = {
+                                'Categoria': ['Dinheiro', 'Maquineta', 'Bancário', 'Retiradas'],
+                                'Valor': [
+                                    sum([c['dinheiro'] or 0 for c in caixas_periodo]),
+                                    sum([c['maquineta'] or 0 for c in caixas_periodo]),
+                                    sum([c['conta_bancaria']
+                                        or 0 for c in caixas_periodo]),
+                                    sum([c['retiradas'] or 0 for c in caixas_periodo]) * -1
+                                ]
+                            }
+                            df_composicao = pd.DataFrame(composicao_data)
+                            st.bar_chart(df_composicao.set_index('Categoria'))
+
+                # --- RELATÓRIO DE ESTOQUE ---
+                with tab_relatorios[4]:
+                    st.subheader("📦 Relatório de Estoque por Caixa")
+                    modo_visualizacao = st.radio("Modo de visualização:", [
+                                                 "Por Caixa", "Por Produto", "Por Data"], horizontal=True, key="modo_estoque")
+
+                    if modo_visualizacao == "Por Caixa":
+                        st.write("### 📊 Estoque Organizado por Caixa")
+                        caixas_com_estoque = buscar_caixas_com_estoque()
+
+                        if caixas_com_estoque:
+                            for caixa in caixas_com_estoque:
+                                with st.expander(f"📦 Caixa {caixa['data']} - {caixa['nome_funcionario']} - {caixa['total_itens']} itens"):
+                                    col_caixa1, col_caixa2, col_caixa3 = st.columns([
+                                                                                    2, 1, 1])
+
+                                    with col_caixa1:
+                                        st.write(f"**Data:** {caixa['data']}")
+                                        st.write(
+                                            f"**Funcionária:** {caixa['nome_funcionario']}")
+                                        st.write(
+                                            f"**Total de itens:** {caixa['total_itens']}")
+                                        st.write(
+                                            f"**Horário:** {caixa['hora_abertura']} - {caixa['hora_fechamento']}")
+
+                                    with col_caixa2:
+                                        total_caixa = (
+                                            caixa['dinheiro'] or 0) + (caixa['maquineta'] or 0) - (caixa['retiradas'] or 0)
+                                        st.metric("💰 Total Caixa",
+                                                  formatar_moeda(total_caixa))
+
+                                    with col_caixa3:
+                                        st.metric(
+                                            "📦 Itens/Venda", f"R$ {total_caixa/caixa['total_itens']:.2f}" if caixa['total_itens'] > 0 else "N/A")
+
+                                    st.write("**📋 Itens do Estoque:**")
+                                    df_estoque = pd.DataFrame(
                                         caixa['itens_estoque'])
-                                    df_agrupado = df_produtos.groupby(
-                                        'produto')['quantidade'].sum().reset_index()
-                                    st.bar_chart(
-                                        df_agrupado.set_index('produto'))
+                                    st.dataframe(df_estoque[['produto', 'quantidade', 'responsavel']],
+                                                 use_container_width=True, height=200)
+
+                                    if len(caixa['itens_estoque']) > 1:
+                                        st.write("**📊 Distribuição de Produtos:**")
+                                        df_produtos = pd.DataFrame(
+                                            caixa['itens_estoque'])
+                                        df_agrupado = df_produtos.groupby(
+                                            'produto')['quantidade'].sum().reset_index()
+                                        st.bar_chart(
+                                            df_agrupado.set_index('produto'))
+                        else:
+                            st.info("ℹ️ Nenhum caixa com estoque registrado")
+
+                    elif modo_visualizacao == "Por Produto":
+                        st.write("### 📊 Estoque Agrupado por Produto")
+                        estoque_data = buscar_registros_paginados(supabase.table('estoque').select(
+                            'produto, quantidade, data, caixa_id'))
+
+                        if estoque_data:
+                            df_estoque = pd.DataFrame(estoque_data)
+                            df_agrupado = df_estoque.groupby('produto').agg(
+                                {'quantidade': 'sum', 'data': 'count'}).reset_index()
+                            df_agrupado.columns = [
+                                'Produto', 'Quantidade Total', 'Nº de Registros']
+
+                            st.dataframe(
+                                df_agrupado, use_container_width=True, height=300)
+                            st.bar_chart(df_agrupado.set_index(
+                                'Produto')['Quantidade Total'])
+                        else:
+                            st.info("ℹ️ Nenhum produto em estoque")
+
                     else:
-                        st.info("ℹ️ Nenhum caixa com estoque registrado")
+                        st.write("### 📊 Estoque por Data")
+                        datas_estoque = buscar_registros_paginados(supabase.table('estoque').select(
+                            'data, produto, quantidade'))
 
-                elif modo_visualizacao == "Por Produto":
-                    st.write("### 📊 Estoque Agrupado por Produto")
-                    estoque_data = buscar_registros_paginados(supabase.table('estoque').select(
-                        'produto, quantidade, data, caixa_id'))
+                        if datas_estoque:
+                            df_datas = pd.DataFrame(datas_estoque)
+                            df_agrupado = df_datas.groupby('data').agg(
+                                {'quantidade': 'sum', 'produto': 'count'}).reset_index()
+                            df_agrupado.columns = [
+                                'Data', 'Total Itens', 'Tipos de Produtos']
 
-                    if estoque_data:
-                        df_estoque = pd.DataFrame(estoque_data)
-                        df_agrupado = df_estoque.groupby('produto').agg(
-                            {'quantidade': 'sum', 'data': 'count'}).reset_index()
-                        df_agrupado.columns = [
-                            'Produto', 'Quantidade Total', 'Nº de Registros']
+                            col_data1, col_data2 = st.columns(2)
 
-                        st.dataframe(
-                            df_agrupado, use_container_width=True, height=300)
-                        st.bar_chart(df_agrupado.set_index(
-                            'Produto')['Quantidade Total'])
-                    else:
-                        st.info("ℹ️ Nenhum produto em estoque")
+                            with col_data1:
+                                st.dataframe(
+                                    df_agrupado, use_container_width=True, height=300)
 
-                else:
-                    st.write("### 📊 Estoque por Data")
-                    datas_estoque = buscar_registros_paginados(supabase.table('estoque').select(
-                        'data, produto, quantidade'))
+                            with col_data2:
+                                st.line_chart(df_agrupado.set_index(
+                                    'Data')['Total Itens'])
+                        else:
+                            st.info("ℹ️ Nenhum registro de estoque por data")
 
-                    if datas_estoque:
-                        df_datas = pd.DataFrame(datas_estoque)
-                        df_agrupado = df_datas.groupby('data').agg(
-                            {'quantidade': 'sum', 'produto': 'count'}).reset_index()
-                        df_agrupado.columns = [
-                            'Data', 'Total Itens', 'Tipos de Produtos']
+                    st.divider()
+                    st.subheader("📈 Estatísticas Gerais de Estoque")
+                    estoque_geral = buscar_registros_paginados(supabase.table('estoque').select(
+                        'quantidade, produto, data, caixa_id'))
 
-                        col_data1, col_data2 = st.columns(2)
+                    if estoque_geral:
+                        df_geral = pd.DataFrame(estoque_geral)
 
-                        with col_data1:
+                        col_stat1, col_stat2, col_stat3, col_stat4 = st.columns(4)
+
+                        with col_stat1:
+                            total_itens = df_geral['quantidade'].sum()
+                            st.metric("📦 Total de Itens", total_itens)
+
+                        with col_stat2:
+                            tipos_produtos = df_geral['produto'].nunique()
+                            st.metric("🏷️ Tipos de Produtos", tipos_produtos)
+
+                        with col_stat3:
+                            dias_registrados = df_geral['data'].nunique()
+                            st.metric("📅 Dias com Registro", dias_registrados)
+
+                        with col_stat4:
+                            caixas_com_estoque = df_geral['caixa_id'].nunique()
+                            st.metric("💰 Caixas com Estoque", caixas_com_estoque)
+
+                # --- RELATÓRIO BANCÁRIO ---
+                with tab_relatorios[5]:
+                    st.subheader("📊 Relatório de Conta Bancária")
+                    col_periodo1, col_periodo2 = st.columns(2)
+                    with col_periodo1:
+                        data_inicio = st.date_input("Data início:", datetime.now(
+                        ).date().replace(day=1), key="data_inicio_bancario")
+                    with col_periodo2:
+                        data_fim = st.date_input(
+                            "Data fim:", datetime.now().date(), key="data_fim_bancario")
+
+                    if st.button("📈 Gerar Relatório Bancário", key="btn_relatorio_bancario"):
+                        response = supabase.table('caixa').select(
+                            '*').gte('data', data_inicio.isoformat()).lte('data', data_fim.isoformat()).execute()
+                        caixas_periodo = response.data
+
+                        if caixas_periodo:
+                            df_bancario = pd.DataFrame(caixas_periodo)
+                            df_bancario['data'] = pd.to_datetime(
+                                df_bancario['data'])
+                            df_agrupado = df_bancario.groupby('data').agg({
+                                'conta_bancaria': 'sum',
+                                'dinheiro': 'sum',
+                                'maquineta': 'sum',
+                                'retiradas': 'sum'
+                            }).reset_index()
+
+                            total_bancario = df_agrupado['conta_bancaria'].sum()
+                            total_dinheiro = df_agrupado['dinheiro'].sum()
+                            total_maquineta = df_agrupado['maquineta'].sum()
+                            total_retiradas = df_agrupado['retiradas'].sum()
+                            total_liquido = total_bancario + total_dinheiro + \
+                                total_maquineta - total_retiradas
+
+                            st.subheader("📈 Métricas do Período")
+                            col_metric1, col_metric2, col_metric3, col_metric4 = st.columns(
+                                4)
+                            with col_metric1:
+                                st.metric("🏦 Total Bancário",
+                                          formatar_moeda(total_bancario))
+                            with col_metric2:
+                                st.metric("💵 Total Dinheiro",
+                                          formatar_moeda(total_dinheiro))
+                            with col_metric3:
+                                st.metric("💳 Total Maquineta",
+                                          formatar_moeda(total_maquineta))
+                            with col_metric4:
+                                st.metric("💰 Total Líquido",
+                                          formatar_moeda(total_liquido))
+
+                            st.subheader("📊 Evolução da Conta Bancária")
+                            st.line_chart(df_agrupado.set_index(
+                                'data')['conta_bancaria'])
+
+                            st.subheader("📋 Detalhes por Data")
+                            for col in ['conta_bancaria', 'dinheiro', 'maquineta', 'retiradas']:
+                                df_agrupado[col] = df_agrupado[col].apply(
+                                    formatar_moeda)
+
                             st.dataframe(
                                 df_agrupado, use_container_width=True, height=300)
 
-                        with col_data2:
-                            st.line_chart(df_agrupado.set_index(
-                                'Data')['Total Itens'])
-                    else:
-                        st.info("ℹ️ Nenhum registro de estoque por data")
+                            st.subheader("📈 Análise de Tendência")
+                            if len(df_agrupado) > 1:
+                                df_agrupado['variação'] = df_agrupado['conta_bancaria'].pct_change(
+                                ) * 100
+                                col_tend1, col_tend2 = st.columns(2)
 
-                st.divider()
-                st.subheader("📈 Estatísticas Gerais de Estoque")
-                estoque_geral = buscar_registros_paginados(supabase.table('estoque').select(
-                    'quantidade, produto, data, caixa_id'))
+                                with col_tend1:
+                                    media_diaria = df_bancario['conta_bancaria'].mean(
+                                    )
+                                    st.metric("📊 Média Diária",
+                                              formatar_moeda(media_diaria))
 
-                if estoque_geral:
-                    df_geral = pd.DataFrame(estoque_geral)
+                                with col_tend2:
+                                    maior_valor = df_bancario['conta_bancaria'].max(
+                                    )
+                                    st.metric("🚀 Maior Valor",
+                                              formatar_moeda(maior_valor))
 
-                    col_stat1, col_stat2, col_stat3, col_stat4 = st.columns(4)
-
-                    with col_stat1:
-                        total_itens = df_geral['quantidade'].sum()
-                        st.metric("📦 Total de Itens", total_itens)
-
-                    with col_stat2:
-                        tipos_produtos = df_geral['produto'].nunique()
-                        st.metric("🏷️ Tipos de Produtos", tipos_produtos)
-
-                    with col_stat3:
-                        dias_registrados = df_geral['data'].nunique()
-                        st.metric("📅 Dias com Registro", dias_registrados)
-
-                    with col_stat4:
-                        caixas_com_estoque = df_geral['caixa_id'].nunique()
-                        st.metric("💰 Caixas com Estoque", caixas_com_estoque)
-
-            # --- RELATÓRIO BANCÁRIO ---
-            with tab_relatorios[5]:
-                st.subheader("📊 Relatório de Conta Bancária")
-                col_periodo1, col_periodo2 = st.columns(2)
-                with col_periodo1:
-                    data_inicio = st.date_input("Data início:", datetime.now(
-                    ).date().replace(day=1), key="data_inicio_bancario")
-                with col_periodo2:
-                    data_fim = st.date_input(
-                        "Data fim:", datetime.now().date(), key="data_fim_bancario")
-
-                if st.button("📈 Gerar Relatório Bancário", key="btn_relatorio_bancario"):
-                    response = supabase.table('caixa').select(
-                        '*').gte('data', data_inicio.isoformat()).lte('data', data_fim.isoformat()).execute()
-                    caixas_periodo = response.data
-
-                    if caixas_periodo:
-                        df_bancario = pd.DataFrame(caixas_periodo)
-                        df_bancario['data'] = pd.to_datetime(
-                            df_bancario['data'])
-                        df_agrupado = df_bancario.groupby('data').agg({
-                            'conta_bancaria': 'sum',
-                            'dinheiro': 'sum',
-                            'maquineta': 'sum',
-                            'retiradas': 'sum'
-                        }).reset_index()
-
-                        total_bancario = df_agrupado['conta_bancaria'].sum()
-                        total_dinheiro = df_agrupado['dinheiro'].sum()
-                        total_maquineta = df_agrupado['maquineta'].sum()
-                        total_retiradas = df_agrupado['retiradas'].sum()
-                        total_liquido = total_bancario + total_dinheiro + \
-                            total_maquineta - total_retiradas
-
-                        st.subheader("📈 Métricas do Período")
-                        col_metric1, col_metric2, col_metric3, col_metric4 = st.columns(
-                            4)
-                        with col_metric1:
-                            st.metric("🏦 Total Bancário",
-                                      formatar_moeda(total_bancario))
-                        with col_metric2:
-                            st.metric("💵 Total Dinheiro",
-                                      formatar_moeda(total_dinheiro))
-                        with col_metric3:
-                            st.metric("💳 Total Maquineta",
-                                      formatar_moeda(total_maquineta))
-                        with col_metric4:
-                            st.metric("💰 Total Líquido",
-                                      formatar_moeda(total_liquido))
-
-                        st.subheader("📊 Evolução da Conta Bancária")
-                        st.line_chart(df_agrupado.set_index(
-                            'data')['conta_bancaria'])
-
-                        st.subheader("📋 Detalhes por Data")
-                        for col in ['conta_bancaria', 'dinheiro', 'maquineta', 'retiradas']:
-                            df_agrupado[col] = df_agrupado[col].apply(
-                                formatar_moeda)
-
-                        st.dataframe(
-                            df_agrupado, use_container_width=True, height=300)
-
-                        st.subheader("📈 Análise de Tendência")
-                        if len(df_agrupado) > 1:
-                            df_agrupado['variação'] = df_agrupado['conta_bancaria'].pct_change(
-                            ) * 100
-                            col_tend1, col_tend2 = st.columns(2)
-
-                            with col_tend1:
-                                media_diaria = df_bancario['conta_bancaria'].mean(
-                                )
-                                st.metric("📊 Média Diária",
-                                          formatar_moeda(media_diaria))
-
-                            with col_tend2:
-                                maior_valor = df_bancario['conta_bancaria'].max(
-                                )
-                                st.metric("🚀 Maior Valor",
-                                          formatar_moeda(maior_valor))
-
-                            st.info("""
-                            **💡 Recomendações:**
-                            - Mantenha registros diários consistentes
-                            - Compare com períodos anteriores
-                            - Estabeleça metas de crescimento
-                            """)
+                                st.info("""
+                                **💡 Recomendações:**
+                                - Mantenha registros diários consistentes
+                                - Compare com períodos anteriores
+                                - Estabeleça metas de crescimento
+                                """)
+                            else:
+                                st.info(
+                                    "ℹ️ Dados insuficientes para análise de tendência")
                         else:
                             st.info(
-                                "ℹ️ Dados insuficientes para análise de tendência")
-                    else:
-                        st.info(
-                            "Nenhum dado encontrado para o período selecionado.")
-        # --- ABA ESTORNOS ---
-        with abas_admin[4]:
-            st.subheader("🔄 Sistema de Estornos")
+                                "Nenhum dado encontrado para o período selecionado.")
+            # --- ABA ESTORNOS ---
+            with abas_admin[4]:
+                st.subheader("🔄 Sistema de Estornos")
 
-            st.warning("""
-            **⚠️ USE COM CAUTELA!**
-            Esta funcionalidade deve ser utilizada apenas para corrigir lançamentos incorretos.
-            Cada estorno fica registrado no histórico para auditoria.
-            """)
+                st.warning("""
+                **⚠️ USE COM CAUTELA!**
+                Esta funcionalidade deve ser utilizada apenas para corrigir lançamentos incorretos.
+                Cada estorno fica registrado no histórico para auditoria.
+                """)
 
-            # Selecionar caixa para estorno
-            response = supabase.table('caixa').select(
-                '*').order('data', desc=True).order('hora_abertura', desc=True).execute()
-            caixas = response.data
+                # Selecionar caixa para estorno
+                response = supabase.table('caixa').select(
+                    '*').order('data', desc=True).order('hora_abertura', desc=True).execute()
+                caixas = response.data
 
-            if caixas:
-                opcoes_caixas = [
-                    f"{c['data']} - {c['nome_funcionario']} - R$ {(c['dinheiro'] or 0) + (c['maquineta'] or 0):.2f}" for c in caixas]
-                caixa_selecionado = st.selectbox(
-                    "Selecione o caixa para estorno:",
-                    opcoes_caixas,
-                    key="select_caixa_estorno"
-                )
+                if caixas:
+                    opcoes_caixas = [
+                        f"{c['data']} - {c['nome_funcionario']} - R$ {(c['dinheiro'] or 0) + (c['maquineta'] or 0):.2f}" for c in caixas]
+                    caixa_selecionado = st.selectbox(
+                        "Selecione o caixa para estorno:",
+                        opcoes_caixas,
+                        key="select_caixa_estorno"
+                    )
 
-                idx = None
-                for i, caixa in enumerate(caixas):
-                    if f"{caixa['data']} - {caixa['nome_funcionario']} - R$ {(caixa['dinheiro'] or 0) + (caixa['maquineta'] or 0):.2f}" == caixa_selecionado:
-                        idx = caixa['id']
-                        caixa_dados = caixa
-                        break
+                    idx = None
+                    for i, caixa in enumerate(caixas):
+                        if f"{caixa['data']} - {caixa['nome_funcionario']} - R$ {(caixa['dinheiro'] or 0) + (caixa['maquineta'] or 0):.2f}" == caixa_selecionado:
+                            idx = caixa['id']
+                            caixa_dados = caixa
+                            break
 
-                if idx:
-                    st.write("---")
-                    st.write("### 📝 Registrar Estorno")
+                    if idx:
+                        st.write("---")
+                        st.write("### 📝 Registrar Estorno")
 
-                    col_est1, col_est2 = st.columns(2)
+                        col_est1, col_est2 = st.columns(2)
 
-                    with col_est1:
-                        tipo_estorno = st.selectbox(
-                            "Tipo de lançamento a estornar:",
-                            ["dinheiro", "maquineta", "retiradas"],
-                            key="tipo_estorno"
-                        )
-
-                        valor_original = float(caixa_dados[tipo_estorno] or 0)
-                        estornos_existentes = buscar_estornos_caixa(idx)
-                        total_ja_estornado = sum(
-                            float(item['valor_estorno'] or 0)
-                            for item in estornos_existentes
-                            if item['tipo_lancamento'] == tipo_estorno
-                        )
-                        valor_atual = max(0.0, valor_original - total_ja_estornado)
-                        st.write(
-                            f"**Valor ainda disponível para estorno em {tipo_estorno}:** {formatar_moeda(valor_atual)}")
-
-                        valor_estorno = st.number_input(
-                            "Valor a estornar:",
-                            min_value=0.0,
-                            max_value=float(valor_atual),
-                            value=0.0,
-                            format="%.2f",
-                            key=f"valor_estorno_{idx}_{tipo_estorno}"
-                        )
-
-                    with col_est2:
-                        motivo_estorno = st.text_area(
-                            "Motivo do estorno:",
-                            placeholder="Ex: Lançamento duplicado, valor digitado incorretamente...",
-                            height=100,
-                            key="motivo_estorno"
-                        )
-
-                        if valor_estorno > 0:
-                            novo_valor = valor_atual - valor_estorno
-                            st.metric("💰 Valor após estorno",
-                                      formatar_moeda(novo_valor))
-                            st.metric("📉 Valor estornado",
-                                      formatar_moeda(-valor_estorno))
-
-                    if st.button("🔄 Registrar Estorno", type="secondary", key="btn_registrar_estorno"):
-                        if valor_estorno > 0 and motivo_estorno.strip():
-                            sucesso, mensagem = registrar_estorno_caixa(
-                                idx, valor_estorno, motivo_estorno, tipo_estorno
+                        with col_est1:
+                            tipo_estorno = st.selectbox(
+                                "Tipo de lançamento a estornar:",
+                                ["dinheiro", "maquineta", "retiradas"],
+                                key="tipo_estorno"
                             )
-                            if sucesso:
-                                st.success(f"✅ {mensagem}")
-                                time.sleep(2)
-                                st.rerun()
+
+                            valor_original = float(caixa_dados[tipo_estorno] or 0)
+                            estornos_existentes = buscar_estornos_caixa(idx)
+                            total_ja_estornado = sum(
+                                float(item['valor_estorno'] or 0)
+                                for item in estornos_existentes
+                                if item['tipo_lancamento'] == tipo_estorno
+                            )
+                            valor_atual = max(0.0, valor_original - total_ja_estornado)
+                            st.write(
+                                f"**Valor ainda disponível para estorno em {tipo_estorno}:** {formatar_moeda(valor_atual)}")
+
+                            valor_estorno = st.number_input(
+                                "Valor a estornar:",
+                                min_value=0.0,
+                                max_value=float(valor_atual),
+                                value=0.0,
+                                format="%.2f",
+                                key=f"valor_estorno_{idx}_{tipo_estorno}"
+                            )
+
+                        with col_est2:
+                            motivo_estorno = st.text_area(
+                                "Motivo do estorno:",
+                                placeholder="Ex: Lançamento duplicado, valor digitado incorretamente...",
+                                height=100,
+                                key="motivo_estorno"
+                            )
+
+                            if valor_estorno > 0:
+                                novo_valor = valor_atual - valor_estorno
+                                st.metric("💰 Valor após estorno",
+                                          formatar_moeda(novo_valor))
+                                st.metric("📉 Valor estornado",
+                                          formatar_moeda(-valor_estorno))
+
+                        if st.button("🔄 Registrar Estorno", type="secondary", key="btn_registrar_estorno"):
+                            if valor_estorno > 0 and motivo_estorno.strip():
+                                sucesso, mensagem = registrar_estorno_caixa(
+                                    idx, valor_estorno, motivo_estorno, tipo_estorno
+                                )
+                                if sucesso:
+                                    st.success(f"✅ {mensagem}")
+                                    time.sleep(2)
+                                    st.rerun()
+                                else:
+                                    st.error(f"❌ {mensagem}")
                             else:
-                                st.error(f"❌ {mensagem}")
+                                st.error("❌ Preencha todos os campos corretamente")
+
+                        st.write("---")
+                        st.write("### 📋 Histórico de Estornos")
+
+                        estornos = buscar_estornos_caixa(idx)
+                        if estornos:
+                            for estorno in estornos:
+                                with st.expander(f"{estorno['data_estorno']} - {formatar_moeda(estorno['valor_estorno'])} - {estorno['tipo_lancamento']}"):
+                                    st.write(f"**Motivo:** {estorno['motivo']}")
+                                    st.write(
+                                        f"**Valor:** {formatar_moeda(estorno['valor_estorno'])}")
+                                    st.write(
+                                        f"**Tipo:** {estorno['tipo_lancamento']}")
+                                    st.write(
+                                        f"**Data/Hora:** {estorno['data_estorno']} {estorno['hora_estorno']}")
                         else:
-                            st.error("❌ Preencha todos os campos corretamente")
+                            st.info("ℹ️ Nenhum estorno registrado para este caixa")
 
-                    st.write("---")
-                    st.write("### 📋 Histórico de Estornos")
-
-                    estornos = buscar_estornos_caixa(idx)
-                    if estornos:
-                        for estorno in estornos:
-                            with st.expander(f"{estorno['data_estorno']} - {formatar_moeda(estorno['valor_estorno'])} - {estorno['tipo_lancamento']}"):
-                                st.write(f"**Motivo:** {estorno['motivo']}")
-                                st.write(
-                                    f"**Valor:** {formatar_moeda(estorno['valor_estorno'])}")
-                                st.write(
-                                    f"**Tipo:** {estorno['tipo_lancamento']}")
-                                st.write(
-                                    f"**Data/Hora:** {estorno['data_estorno']} {estorno['hora_estorno']}")
-                    else:
-                        st.info("ℹ️ Nenhum estorno registrado para este caixa")
-
-            else:
-                st.info("ℹ️ Nenhum caixa encontrado para realizar estornos")
+                else:
+                    st.info("ℹ️ Nenhum caixa encontrado para realizar estornos")
 
 # --- ABA SUPORTE ---
 with abas_principais[2]:
