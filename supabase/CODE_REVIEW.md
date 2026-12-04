@@ -1,34 +1,35 @@
 # Revisão técnica do Sistema CIS
 
-Revisão estática do código na branch `feat/cis-demo-database-schema`. As correções abaixo foram preparadas no GitHub, mas ainda precisam de validação de execução com um Supabase novo.
+Revisão estática do código na branch `feat/cis-demo-database-schema`. O GitHub Actions executa validações básicas de sintaxe Python e estrutura SQL; não é uma validação integrada do Supabase.
 
 ## Implementado nesta branch
 
-- Login por Supabase Auth com perfil ativo em `app_perfis`.
-- Papéis `admin` e `operador`; RLS limita operadores aos próprios caixas e estoque vinculado.
-- Trigger impede operador de editar caixas fechados ou alterar dados de identificação do próprio caixa.
-- Acesso administrativo às tabelas financeiras e RPCs financeiras restrito ao papel admin.
-- Estornos, pagamentos de fornecedores, pagamento inicial e devoluções de investidores com operações transacionais.
-- Histórico de devoluções de investidores.
-- Paginação explícita em consultas selecionadas e consulta consolidada de estoque por caixa.
-- Mensagem de suporte ajustada para não afirmar que o relatório foi enviado quando ele só é exibido.
-- Workflow inicial de validação estática adicionado.
+- Login pelo Supabase Auth com perfil ativo em `app_perfis`.
+- Papéis `admin` e `operador`, com RLS para limitar operadores aos próprios caixas e ao estoque vinculado.
+- Trigger para impedir que operadores alterem caixas fechados ou seus dados de identificação.
+- RPCs financeiras protegidas para administradores e transações atômicas para pagamentos, cadastro com pagamento inicial, estornos e devoluções.
+- Histórico individual de devoluções de investidores.
+- Estornos refletidos nos totais gerais, relatórios de caixa, fluxo, relatório bancário, relatório por caixa com estoque e resumo diário.
+- Paginação em exportações e em várias consultas/listagens.
+- Identidade do caixa vinculada ao usuário autenticado.
+- Remoção, nesta branch, de arquivos antigos de configuração Streamlit; exemplo de Secrets contém apenas campos vazios.
+- Documentação de instalação, dados fictícios e plano de testes.
 
-## Pendências técnicas conhecidas
+## Pendências antes da demonstração
 
-1. Corrigir todos os relatórios para que valores de estorno sejam refletidos consistentemente. Alguns relatórios ainda podem exibir valores brutos.
-2. Revisar as consultas restantes e completar paginação em todas as listagens e exportações.
-3. Substituir cálculos monetários em `float` por `Decimal` no Python, com arredondamento explícito em duas casas.
-4. Revisar as regras do estoque. O módulo registra lançamentos, mas ainda não representa claramente entradas, saídas, ajustes e saldo atual.
-5. Tratar erros de unicidade e falhas de rede nas operações de abrir/fechar caixa e nas RPCs.
-6. Criar testes automatizados para cálculos e fluxos financeiros.
-7. Executar o schema e as RPCs em projeto Supabase isolado e testar com duas contas de operador e uma de administrador.
-8. Revisar dependências e executar a aplicação Streamlit de ponta a ponta.
+1. Criar um projeto Supabase isolado, aplicar os SQLs e executar `VERIFY_SETUP.sql`.
+2. Criar contas Auth e perfis de administrador e operadores; executar `seed_demo.sql`.
+3. Executar os casos em `TEST_PLAN.md` com duas contas de operador e uma de administrador.
+4. Revisar as consultas que ainda usam `.execute()` direto, principalmente listagens curtas e consultas de busca.
+5. Substituir o uso de `float` por `Decimal` em todos os cálculos monetários.
+6. Revisar a semântica do estoque (lançamentos versus saldo, entradas, saídas e ajustes).
+7. Tratar com mensagens amigáveis as falhas de conexão e violações de restrições no fluxo de abertura/fechamento.
+8. Testar a aplicação Streamlit de ponta a ponta no ambiente demonstrativo.
 
-## Limites da validação
+## Limites
 
-- O esquema é uma reconstrução inferida do código, não uma cópia do banco antigo.
-- Nenhum SQL foi executado em um projeto Supabase nesta revisão.
+- O esquema é uma reconstrução inferida do código, não uma cópia do banco original.
+- Nenhum SQL foi executado em um Supabase nesta revisão.
 - Nenhum teste integrado foi executado.
 - A aplicação publicada não foi alterada.
-- Use somente dados fictícios no ambiente demonstrativo.
+- Todos os dados do seed são fictícios.
