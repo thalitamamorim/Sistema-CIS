@@ -1,6 +1,6 @@
 -- Dados inteiramente fictícios para a demonstração do Sistema CIS.
 -- Execute uma única vez, depois de criar app_perfis e os usuários Auth.
--- Crie/ajuste um perfil ativo com nome exatamente "Operador Demonstração".
+-- O script seleciona automaticamente o primeiro perfil operador ativo.
 -- Este script deve ser executado pelo SQL Editor do Supabase (papel de proprietário).
 
 begin;
