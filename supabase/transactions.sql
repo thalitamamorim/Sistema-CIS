@@ -14,7 +14,7 @@ returns void
 language plpgsql
 security definer
 set search_path = ''
-as $$
+as $$$
 declare
     v_fornecedor public.fornecedor%rowtype;
     v_novo_total numeric(12,2);
@@ -76,7 +76,7 @@ returns bigint
 language plpgsql
 security definer
 set search_path = ''
-as $$
+as $$$
 declare
     v_fornecedor_id bigint;
 begin
@@ -133,7 +133,7 @@ returns void
 language plpgsql
 security definer
 set search_path = ''
-as $$
+as $$$
 declare
     v_caixa public.caixa%rowtype;
     v_valor_original numeric(12,2);
@@ -200,7 +200,7 @@ returns void
 language plpgsql
 security definer
 set search_path = ''
-as $$
+as $$$
 declare
     v_investidor public.investidores%rowtype;
     v_novo_total numeric(12,2);
