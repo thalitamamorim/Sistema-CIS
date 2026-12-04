@@ -19,6 +19,10 @@ declare
     v_fornecedor public.fornecedor%rowtype;
     v_novo_total numeric(12,2);
 begin
+    if not public.usuario_admin() then
+        raise exception 'Apenas administradores podem executar esta operação';
+    end if;
+
     if p_valor_pago is null or p_valor_pago <= 0 then
         raise exception 'O valor do pagamento deve ser maior que zero';
     end if;
@@ -76,6 +80,10 @@ as $$
 declare
     v_fornecedor_id bigint;
 begin
+    if not public.usuario_admin() then
+        raise exception 'Apenas administradores podem executar esta operação';
+    end if;
+
     if p_nome is null or btrim(p_nome) = '' then
         raise exception 'O nome do fornecedor é obrigatório';
     end if;
@@ -131,6 +139,10 @@ declare
     v_valor_original numeric(12,2);
     v_total_estornado numeric(12,2);
 begin
+    if not public.usuario_admin() then
+        raise exception 'Apenas administradores podem executar esta operação';
+    end if;
+
     if p_valor_estorno is null or p_valor_estorno <= 0 then
         raise exception 'O valor do estorno deve ser maior que zero';
     end if;
@@ -188,11 +200,14 @@ returns void
 language plpgsql
 security definer
 set search_path = ''
-as $
+as $$
 declare
     v_investidor public.investidores%rowtype;
     v_novo_total numeric(12,2);
 begin
+    if not public.usuario_admin() then
+        raise exception 'Apenas administradores podem executar esta operação';
+    end if;
     if p_valor_devolucao is null or p_valor_devolucao <= 0 then
         raise exception 'O valor da devolução deve ser maior que zero';
     end if;
@@ -228,7 +243,7 @@ begin
            end
      where id = p_investidor_id;
 end;
-$;
+$$;
 
 revoke all on function public.registrar_devolucao_investidor_atomic(bigint,numeric,text) from public, anon;
 grant execute on function public.registrar_devolucao_investidor_atomic(bigint,numeric,text) to authenticated;
