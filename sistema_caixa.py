@@ -1152,6 +1152,7 @@ with abas_principais[1]:
                     if caixas:
                         df_caixa = pd.DataFrame(caixas)
                         df_caixa["Total"] = df_caixa["total_liquido"]
+                        df_caixa["Total numérico"] = df_caixa["Total"]
                         df_caixa["Total Geral"] = df_caixa["Total"] + \
                             df_caixa["conta_bancaria"]
 
@@ -1195,7 +1196,10 @@ with abas_principais[1]:
 
                         df_caixa["Data"] = pd.to_datetime(df_caixa["data"])
                         df_diario = df_caixa.groupby(
-                            "Data")["Total"].sum().reset_index()
+                            "Data")["Total numérico"].sum().reset_index()
+                        df_diario = df_diario.rename(
+                            columns={"Total numérico": "Total"}
+                        )
                         st.line_chart(df_diario, x="Data",
                                       y="Total", height=300)
                     else:
@@ -1444,8 +1448,7 @@ with abas_principais[1]:
                                         f"**Horário:** {caixa['hora_abertura']} - {caixa['hora_fechamento']}")
 
                                 with col_caixa2:
-                                    total_caixa = (
-                                        caixa['dinheiro'] or 0) + (caixa['maquineta'] or 0) - (caixa['retiradas'] or 0)
+                                    total_caixa = caixa['total_liquido']
                                     st.metric("💰 Total Caixa",
                                               formatar_moeda(total_caixa))
 
