@@ -1,49 +1,56 @@
 # Supabase — Sistema CIS
 
-Este diretório contém o esquema e as operações SQL para uma **instalação demonstrativa nova**, usando somente dados fictícios.
+Este diretório prepara uma instalação demonstrativa nova, com dados fictícios.
 
-## Arquivos
+## Arquivos e ordem de aplicação
 
-- `schema.sql`: cria as seis tabelas e índices, incluindo a restrição contra dois caixas abertos para a mesma pessoa no mesmo dia.
-- `transactions.sql`: cria operações financeiras transacionais para pagamentos, cadastro com pagamento inicial, estornos e devoluções de investidores.
+1. Crie um projeto Supabase exclusivo para demonstração.
+2. Execute `schema.sql` no SQL Editor.
+3. Execute `transactions.sql` no SQL Editor.
+4. Em Authentication → Users, crie manualmente um usuário para o administrador e um para cada operador.
+5. Copie o UUID de cada usuário e cadastre seu perfil na tabela `public.app_perfis`, usando o SQL Editor:
 
-## Ordem de aplicação
+```sql
+insert into public.app_perfis (user_id, nome, role, ativo)
+values
+  ('UUID-DO-ADMIN', 'Administrador', 'admin', true),
+  ('UUID-DO-OPERADOR', 'Operador 1', 'operador', true);
+```
 
-1. Crie um projeto Supabase separado, destinado exclusivamente à demonstração.
-2. No SQL Editor, revise e execute `schema.sql`.
-3. Em seguida, revise e execute `transactions.sql`.
-4. Confira as tabelas e funções criadas.
-5. **Não conecte ainda o aplicativo publicado.** O app atual usa uma chave configurada no Streamlit e não implementa autenticação Supabase.
+Substitua os UUIDs e nomes pelos usuários realmente criados. Nunca compartilhe senhas em planilhas ou no repositório. Crie uma conta individual por pessoa.
 
-## O que foi corrigido no código
+## Configuração do Streamlit
 
-- Estornos não alteram mais o valor original do fechamento. O total líquido desconta os registros de estorno uma única vez.
-- O limite de novos estornos considera o total já estornado.
-- Pagamentos de fornecedores passam a chamar RPCs transacionais que atualizam saldo e histórico no mesmo commit.
-- O cadastro de fornecedor com pagamento inicial passa a ser uma única operação, evitando somar o pagamento duas vezes.
-- As operações SQL validam valores e bloqueiam a linha do fornecedor, caixa ou investidor durante a transação.
-- Devoluções de investidores passam a gerar histórico auditável.
-- Consultas de exportação e alguns relatórios passaram a usar paginação explícita.
-- Foi removido um rerun extra após o cadastro de fornecedor.
+Em Streamlit Secrets, configure somente a URL e a chave pública/anon do projeto:
 
-## Segurança — etapa obrigatória antes de executar
+```toml
+[supabase]
+url = "https://SEU-PROJETO.supabase.co"
+key = "SUA_CHAVE_PUBLICA_ANON"
+```
 
-As tabelas usam Row Level Security (RLS) sem políticas permissivas. As RPCs foram concedidas somente ao papel `authenticated`, e não a `anon`/ `public`.
+Não use a chave `service_role`. O aplicativo autentica cada pessoa pelo Supabase Auth e aplica políticas RLS com base no perfil ativo.
 
-O aplicativo atual ainda não autentica usuários no Supabase. Portanto, essas chamadas RPC não funcionarão até implementar uma estratégia de autenticação e autorização adequada. Não resolva isso liberando as funções para `anon` nem colocando a chave `service_role` em código público, frontend, repositório ou logs.
+## Perfis e permissões
 
-O login administrativo que compara credenciais em Streamlit Secrets apenas controla a interface; ele não cria uma sessão autenticada no Supabase e não protege por si só as tabelas.
+- **operador:** abre e fecha os próprios caixas e acessa o estoque vinculado aos próprios caixas.
+- **admin:** acessa todos os caixas e as áreas administrativas, incluindo relatórios, fornecedores, investidores, pagamentos e estornos.
+- Perfis são atribuídos manualmente pelo administrador no banco. Não existe cadastro público de contas nem opção de o usuário escolher o próprio papel.
+- Desative um acesso definindo `ativo = false` em `app_perfis`.
 
-## Pendências antes de colocar no ar
+## Correções já implementadas no código
 
-- Implementar autenticação e autorização reais. O login administrativo atual é apenas uma verificação na sessão Streamlit e não protege as operações do banco.
-- Definir o modelo de acesso do operador de caixa e do administrador. Não conceder acesso amplo ao papel `anon`.
-- Corrigir e testar todos os relatórios para refletir estornos; alguns relatórios históricos ainda exibem somas brutas.
-- Concluir paginação em todas as telas e ações, não somente nas consultas já adaptadas.
-- Executar testes automatizados e testes integrados em ambiente Supabase separado.
+- Estornos preservam o valor original e são descontados uma única vez.
+- Pagamentos de fornecedores, cadastro com pagamento inicial, estornos e devoluções de investidores usam RPCs transacionais.
+- O histórico de devoluções de investidores é auditável.
+- Consultas selecionadas usam paginação explícita.
+- O acesso administrativo é controlado pelo perfil, e não por uma senha fixa na interface.
 
-## Limites
+## Limitações e testes necessários
 
-- O esquema foi inferido do código disponível; não é uma cópia garantida do banco antigo.
-- A revisão foi estática. As funções SQL ainda precisam ser executadas e testadas em um projeto separado.
-- Não foram recuperados dados antigos. Use apenas dados sintéticos na demonstração.
+- O esquema é uma reconstrução inferida do código, não o banco original.
+- Não execute em produção nem conecte a aplicação publicada antes de validar o fluxo em projeto separado.
+- Teste com duas contas de operador e uma de administrador: cada operador só deve ver/alterar o próprio caixa; o administrador deve ver todos.
+- Teste abertura, fechamento, estoque, pagamentos, estornos e devoluções com dados sintéticos.
+- Revise relatórios históricos: algumas visualizações ainda podem apresentar valores brutos sem considerar estornos.
+- A implementação ainda precisa de testes integrados no Supabase e validação do fluxo completo antes da publicação.
