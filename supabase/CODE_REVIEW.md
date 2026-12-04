@@ -65,3 +65,11 @@ Revisão estática do código na branch `feat/cis-demo-database-schema`, complem
 - O Advisor ainda retorna um aviso de proteção contra senhas comprometidas desativada e seis avisos de funções `SECURITY DEFINER` executáveis por `authenticated`. As permissões de RPCs e helpers são necessárias no desenho atual e possuem verificações internas/policies; não foram removidas para silenciar o Advisor.
 - A aplicação usa `float` em entradas e cálculos monetários em vários pontos. A migração para `Decimal` permanece pendente porque precisa abranger formulários, agregações, DataFrames e chamadas RPC de forma consistente; não foi feita uma conversão parcial.
 - O PR #4 teve sua descrição atualizada para refletir o ambiente Supabase já criado e as pendências reais. Continua aberto em draft e não foi mesclado.
+
+
+## Revisão de autenticação e seed — 04/12/2026
+
+- A leitura estática confirmou que o cliente Supabase é criado dentro da execução da sessão Streamlit, restaura `access_token`/`refresh_token` com `set_session`, atualiza os tokens após a restauração e revalida o perfil ativo em cada execução autenticada.
+- Login consulta o perfil vinculado ao UUID retornado pelo Supabase Auth; logout chama `sign_out` e remove as chaves `auth_*` do estado da sessão. Falhas na restauração ou validação encerram o acesso e limpam o estado.
+- Não foi possível validar login real no navegador nem isolamento funcional entre duas sessões; isso permanece no plano de teste.
+- O seed foi endurecido no GitHub: agora exige exatamente um operador ativo e detecta a execução anterior por uma marca textual estável, em vez de depender da data relativa. Essa alteração é preventiva e não foi reexecutada no banco demo, pois os dados fictícios já estão carregados.
