@@ -6,6 +6,7 @@ import pandas as pd
 import re
 import time
 import io
+import logging
 
 # --- Configuração da página ---
 st.set_page_config(
@@ -118,7 +119,8 @@ def buscar_registros_paginados(query, tamanho_pagina=1000):
     return registros
 
 
-def executar_query(tabela, operacao="select", filtros={}, dados=None, id=None):
+def executar_query(tabela, operacao="select", filtros=None, dados=None, id=None):
+    filtros = filtros or {}
     try:
         if operacao == "select":
             query = supabase.table(tabela).select("*")
@@ -133,7 +135,8 @@ def executar_query(tabela, operacao="select", filtros={}, dados=None, id=None):
         elif operacao == "delete":
             return supabase.table(tabela).delete().eq('id', id).execute()
     except Exception as e:
-        st.error(f"Erro no banco de dados: {e}")
+        logging.exception("Falha ao executar operação no banco de dados")
+        st.error("Não foi possível concluir a operação no banco de dados. Tente novamente.")
         return None
 
 
@@ -143,7 +146,8 @@ def buscar_todos(tabela, ordenar_por="id", ascendente=True):
             supabase.table(tabela).select("*").order(ordenar_por, ascending=ascendente)
         )})()
     except Exception as e:
-        st.error(f"Erro ao buscar dados: {e}")
+        logging.exception("Falha ao buscar dados")
+        st.error("Não foi possível carregar os dados. Tente novamente.")
         return None
 
 # --- FUNÇÕES DE RASTREAMENTO DE PAGAMENTOS ---
@@ -169,7 +173,8 @@ def registrar_pagamento_fornecedor(fornecedor_id, valor_pago, origem_pagamento, 
         return True
 
     except Exception as e:
-        st.error(f"Erro ao registrar pagamento: {e}")
+        logging.exception("Falha ao registrar pagamento")
+        st.error("Não foi possível registrar o pagamento. Confira os dados e tente novamente.")
         return False
 
 
@@ -180,7 +185,8 @@ def obter_historico_pagamentos(fornecedor_id):
             '*').eq('fornecedor_id', fornecedor_id).order('data_pagamento', desc=True)
         return buscar_registros_paginados(query)
     except Exception as e:
-        st.error(f"Erro ao buscar histórico: {e}")
+        logging.exception("Falha ao buscar histórico de pagamentos")
+        st.error("Não foi possível carregar o histórico. Tente novamente.")
         return []
 
 # --- FUNÇÕES DE ESTOQUE POR CAIXA ---
@@ -193,7 +199,8 @@ def buscar_estoque_por_caixa(caixa_id):
             supabase.table('estoque').select('*').eq('caixa_id', caixa_id)
         )
     except Exception as e:
-        st.error(f"Erro ao buscar estoque do caixa: {e}")
+        logging.exception("Falha ao buscar estoque do caixa")
+        st.error("Não foi possível carregar o estoque deste caixa.")
         return []
 
 
@@ -221,7 +228,8 @@ def buscar_caixas_com_estoque():
 
         return aplicar_estornos_nos_caixas(caixas_com_estoque)
     except Exception as e:
-        st.error(f"Erro ao buscar caixas com estoque: {e}")
+        logging.exception("Falha ao buscar caixas com estoque")
+        st.error("Não foi possível carregar os caixas com estoque.")
         return []
 
 
@@ -233,7 +241,8 @@ def obter_caixa_aberto_hoje(funcionaria_nome):
             'nome_funcionario', funcionaria_nome).is_('hora_fechamento', None).execute()
         return response.data[0] if response.data else None
     except Exception as e:
-        st.error(f"Erro ao buscar caixa aberto: {e}")
+        logging.exception("Falha ao buscar caixa aberto")
+        st.error("Não foi possível verificar o caixa aberto.")
         return None
 
 
@@ -259,7 +268,8 @@ def calcular_totais_investimentos():
             'total_a_devolver': total_a_devolver
         }
     except Exception as e:
-        st.error(f"Erro ao calcular investimentos: {e}")
+        logging.exception("Falha ao calcular investimentos")
+        st.error("Não foi possível calcular os totais de investimentos.")
         return {'total_investido': 0, 'total_devolvido': 0, 'total_a_devolver': 0}
 
 
@@ -313,7 +323,8 @@ def calcular_totais():
             'total_a_devolver': totais_invest['total_a_devolver']
         }
     except Exception as e:
-        st.error(f"Erro ao calcular totais: {e}")
+        logging.exception("Falha ao calcular totais")
+        st.error("Não foi possível calcular os totais financeiros.")
         return {
             'total_caixa': 0, 'total_conta_bancaria': 0, 'total_fornecedores': 0,
             'total_pago': 0, 'total_a_pagar': 0, 'saldo_disponivel': 0,
@@ -390,7 +401,8 @@ def exportar_dados(tabela, formato="csv"):
                 df.to_excel(writer, index=False)
             return output.getvalue()
     except Exception as e:
-        st.error(f"Erro ao exportar dados: {e}")
+        logging.exception("Falha ao exportar dados")
+        st.error("Não foi possível exportar os dados. Tente novamente.")
         return None
 
 # --- FUNÇÕES DE ESTORNO ---
@@ -416,7 +428,8 @@ def registrar_estorno_caixa(caixa_id, valor_estorno, motivo_estorno, tipo_lancam
         return True, "Estorno registrado com sucesso"
 
     except Exception as e:
-        return False, f"Erro ao registrar estorno: {e}"
+        logging.exception("Falha ao registrar estorno")
+        return False, "Não foi possível registrar o estorno. Confira os dados e tente novamente."
 
 
 def buscar_estornos_caixa(caixa_id=None):
@@ -430,7 +443,8 @@ def buscar_estornos_caixa(caixa_id=None):
             'hora_estorno', desc=True)
         return buscar_registros_paginados(query)
     except Exception as e:
-        st.error(f"Erro ao buscar estornos: {e}")
+        logging.exception("Falha ao buscar estornos")
+        st.error("Não foi possível carregar os estornos.")
         return []
 
 
@@ -993,7 +1007,8 @@ with abas_principais[1]:
                                         st.success(
                                             f"✅ Devolução de {formatar_moeda(valor_devolucao)} registrada!")
                                     except Exception as e:
-                                        st.error(f"Erro ao registrar devolução: {e}")
+                                        logging.exception("Falha ao registrar devolução")
+                                        st.error("Não foi possível registrar a devolução. Confira o saldo e tente novamente.")
                                     time.sleep(1)
                                     st.rerun()
                 else:
@@ -1150,7 +1165,8 @@ with abas_principais[1]:
                             time.sleep(1)
                             st.rerun()
                         except Exception as e:
-                            st.error(f"Erro ao cadastrar fornecedor: {e}")
+                            logging.exception("Falha ao cadastrar fornecedor")
+                            st.error("Não foi possível cadastrar o fornecedor. Confira os dados e tente novamente.")
                 else:
                     st.error("❌ Preencha os campos obrigatórios")
         # --- ABA RELATÓRIOS ---
